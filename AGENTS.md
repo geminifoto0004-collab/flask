@@ -1,0 +1,34 @@
+# AGENTS.md — 修改前必讀：正式服務與分支隔離
+
+本文件是此 repository 的維護規則。任何 AI 或開發者開始診斷、修改、提交或部署前，必須先閱讀。最後核實：2026-11-28。
+
+## 1. 已核實的正式服務對照
+
+| 功能 / 服務 | 正式網址 | GitHub 分支 | 啟動入口 |
+| --- | --- | --- | --- |
+| XINGWANG ITI MONITOR / CRAWLER（含 Telegram 報表、Aduana ETA、航次、免箱期） | https://xingwang-crawler.onrender.com | `isolation/crawler-service-20261029` | `crawler_app:app` |
+| main 分支的其他功能 | 必須另行核實 Render 實際服務設定 | `main`（不是 CRAWLER 的部署分支） | 依實際服務設定 |
+
+GitHub repository: `geminifoto0004-collab/flask`。同一 repository 有多個獨立部署分支，絕不能因 repository 名稱相同就假設使用 main。CRAWLER 的 Render 自動部署已啟用（2026-11-28 核實）；文件提交亦可能觸發部署。
+
+## 2. 每次修改前的強制檢查
+
+1. 由使用者提供的 URL、截圖或明確功能辨識目標服務。
+2. 讀取 Render 該服務的實際 repo、branch、start command、目前 live commit；此表是導航，不替代即時核對。若無法核實，不得宣稱已確認部署。
+3. 從目標分支讀取原始碼、測試與維護文件，禁止預設讀取 main。
+4. 修改、測試、提交均明確指定目標 branch；確認 diff 只涵蓋本次需求。
+5. 禁止為了同步單一修正而合併整個 main、切換正式服務分支、覆蓋其他分支、回退歷史修改或改動無關功能。跨分支移植須比較各分支原始碼並逐項套用必要差異；涉及其他分支的修復須另取得明確授權。
+6. 更新完成後核對 Render 最新部署 commit 與狀態（live / building / failed），再驗證目標網址的實際功能。GitHub 提交成功不等於部署成功，也不等於正式資料驗證通過。
+
+## 3. ITI MONITOR / Aduana ETA 專項
+
+- 一律先查 CRAWLER 分支 `isolation/crawler-service-20261029`。
+- 主要檔案：`services/aduana_free_time_service.py`、`services/monitor_service.py`、`templates/reports/iti_telegram_report.html`、`crawler_app.py`。
+- 2026-11-28，ETA 多航次與新貨櫃提前刷新修正已移植至 CRAWLER，commit `2171a6a57aa8ddba4fa9256eaaddf6ab57957d62`。此為歷史定位，不代表目前 live commit。
+- 同船多航次應依航次與提櫃資料判斷，不能只按船名認定唯一航次；日期推斷不是確證，遇到衝突應保留不確定性。
+- 報表優先讀 TiDB；背景刷新需節流及重試，避免每次瀏覽重新查海關。勿無故清空快取、刪除資料、變更 schema、修改原本 ITI/ZOFRI 或免箱期計算規則。
+- ETA 缺失先查正式分支、部署、日誌與 TiDB 航次紀錄，區分來源缺失、連線錯誤、快取及匹配問題。沒有實測證據不得宣稱問題已解決。
+
+## 4. 回報規則
+
+只回報本次變更：改了什麼、修改檔案、測試通過/失敗/未測、更新與確認方法、風險。明確列出目標服務、分支、commit 和實際部署狀態。禁止把未執行的測試標為通過。
