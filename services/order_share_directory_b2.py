@@ -278,3 +278,64 @@ def safe_summary(registry):
             "active_shares": len(active_rows(registry, int(datetime.now(timezone.utc).timestamp()))),
             "signing_key_targets": registry["key_targets"], "different_signing_keys": bool(registry["legacy_keys"]),
             "bot_targets": registry["bot_targets"]}
+
+
+def preflight_report():
+    """Read-only, aggregate-only production check. Does not initialize or publish."""
+    from tidb_targets import preferred_target, target_configured
+    result = {"ready": False, "targets": {}, "b2": "not_checked",
+              "catalog": "not_checked", "signing_keys_differ": None,
+              "master_key_configured": bool((os.environ.get("AUTOMATION_MASTER_KEY") or "").strip())}
+    snapshots = {}
+    for target in TARGETS:
+        try:
+            if not target_configured(target):
+                result["targets"][target] = {"state": "not_configured"}
+                continue
+            s = read_target(target)
+            snapshots[target] = s
+            result["targets"][target] = {
+                "state": "read_ok", "shares": len(s["shares"]),
+                "active": sum(str(r.get("status") or "").lower() == "active" for r in s["shares"]),
+                "signing_key_present": bool(s.get("signing_key")),
+                "order_bot_rows": len(s["bots"]),
+                "enabled_order_bots": sum(r.get("enabled") == 1 for r in s["bots"]),
+            }
+        except Exception:
+            result["targets"][target] = {"state": "read_failed"}
+    if set(snapshots) == set(TARGETS):
+        a, b = (snapshots[t].get("signing_key") for t in TARGETS)
+        if a and b:
+            result["signing_keys_differ"] = not hmac.compare_digest(str(a), str(b))
+        try:
+            one, two = (index([normalize_share(r) for r in snapshots[t]["shares"]], "token_hash") for t in TARGETS)
+            result["share_comparison"] = {
+                "only_tidb1": len(one.keys() - two.keys()),
+                "only_tidb2": len(two.keys() - one.keys()),
+                "different": sum(one[k] != two[k] for k in one.keys() & two.keys()),
+            }
+            registry = build_registry(snapshots, preferred_target(), master_key())
+            result["catalog"] = "compatible"
+            result["summary"] = safe_summary(registry)
+        except DirectoryError as exc:
+            result["catalog"] = str(exc)
+        except Exception:
+            result["catalog"] = "validation_failed"
+    try:
+        from services.order_cloud_asset_service import _backend_client
+        client, cfg = _backend_client("b2_primary")
+        bucket = cfg["bucket_name"]
+        grants = client.get_bucket_acl(Bucket=bucket)["Grants"]
+        if not (isinstance(grants, list) and grants and
+                all(g.get("Grantee", {}).get("Type") == "CanonicalUser" for g in grants)):
+            result["b2"] = "bucket_not_confirmed_private"
+        else:
+            existing = read_registry(client, bucket, master_key())
+            result["b2"] = "registry_exists" if existing is not None else "private_ready_for_initialization"
+    except DirectoryError as exc:
+        result["b2"] = str(exc)
+    except Exception:
+        result["b2"] = "read_or_acl_failed"
+    result["ready"] = (result["catalog"] == "compatible"
+                       and result["b2"] == "private_ready_for_initialization")
+    return result

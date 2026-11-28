@@ -589,6 +589,22 @@ def _cloud_admin_allowed():
         return session.get("role") == "admin"
 
 
+@b2_test_bp.route("/admin/order-shares/api/directory-preflight", methods=["GET"])
+def _cloud_share_directory_preflight():
+    """Explicit admin-only diagnostic: no writes and no customer or secret values."""
+    if not _cloud_admin_allowed():
+        response = make_response(jsonify(ok=False, error="unauthorized"), 403)
+    else:
+        try:
+            from services.order_share_directory_b2 import preflight_report
+            response = make_response(jsonify(ok=True, result=preflight_report()))
+        except Exception:
+            response = make_response(jsonify(ok=False, error="preflight_unavailable"), 503)
+    response.headers["Cache-Control"] = "no-store, private, max-age=0"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
+
 @b2_test_bp.route("/admin/order-shares", methods=["GET"])
 def _cloud_share_admin_page():
     """Render-hosted share control panel. Does not depend on desktop ORDER being online."""

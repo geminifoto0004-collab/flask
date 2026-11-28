@@ -132,3 +132,83 @@ class DirectoryTests(unittest.TestCase):
         with self.assertRaisesRegex(d.DirectoryError, "registry_read_failed"):
             d.initialize_registry(b, "bucket", self.build(), KEY, exclusive_maintenance=True)
         self.assertEqual(b.puts, 0)
+
+
+class PreflightTests(unittest.TestCase):
+    def test_report_redacts_and_only_reads(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        s = state()
+        tidb = types.ModuleType("tidb_targets")
+        tidb.preferred_target = lambda: "TIDB1"
+        tidb.target_configured = lambda _: True
+        asset = types.ModuleType("services.order_cloud_asset_service")
+        b = FakeB2()
+        asset._backend_client = lambda _: (b, {"bucket_name": "test"})
+        services = types.ModuleType("services")
+        services.__path__ = []
+        with patch.dict(sys.modules, {"tidb_targets": tidb, "services": services,
+                                      "services.order_cloud_asset_service": asset}), \
+             patch.dict("os.environ", {"AUTOMATION_MASTER_KEY": KEY.decode()}), \
+             patch.object(d, "read_target", side_effect=lambda t: s[t]) as read:
+            result = d.preflight_report()
+        self.assertTrue(result["ready"])
+        self.assertTrue(result["signing_keys_differ"])
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(b.puts, 0)
+        for value in (H, "Test name", "test-bot-token", "test-webhook", "1"*64):
+            self.assertNotIn(value, str(result))
+
+    def test_report_conflict_is_not_ready(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        s = state()
+        s["TIDB2"]["shares"][0]["status"] = "revoked"
+        tidb = types.ModuleType("tidb_targets")
+        tidb.preferred_target = lambda: "TIDB1"
+        tidb.target_configured = lambda _: True
+        asset = types.ModuleType("services.order_cloud_asset_service")
+        b = FakeB2()
+        asset._backend_client = lambda _: (b, {"bucket_name": "test"})
+        services = types.ModuleType("services")
+        services.__path__ = []
+        with patch.dict(sys.modules, {"tidb_targets": tidb, "services": services,
+                                      "services.order_cloud_asset_service": asset}), \
+             patch.dict("os.environ", {"AUTOMATION_MASTER_KEY": KEY.decode()}), \
+             patch.object(d, "read_target", side_effect=lambda t: s[t]):
+            result = d.preflight_report()
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["catalog"], "share_catalog_conflict")
+        self.assertEqual(result["share_comparison"]["different"], 1)
+        self.assertEqual(b.puts, 0)
+
+    def test_route_admin_gate_and_no_store(self):
+        import ast
+        import sys
+        import types
+        from flask import Flask, jsonify, make_response
+        from unittest.mock import Mock, patch
+        p = Path(__file__).resolve().parents[1] / "services/order_share_admin_runtime_patch.py"
+        node = next(n for n in ast.parse(p.read_text()).body if isinstance(n, ast.FunctionDef)
+                    and n.name == "_cloud_share_directory_preflight")
+        node.decorator_list = []
+        check = Mock(return_value=False)
+        report = Mock(return_value={"ready": False})
+        module = types.ModuleType("services.order_share_directory_b2")
+        module.preflight_report = report
+        ns = {"_cloud_admin_allowed": check, "jsonify": jsonify, "make_response": make_response}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "route", "exec"), ns)
+        app = Flask(__name__)
+        app.add_url_rule("/check", view_func=ns[node.name])
+        with patch.dict(sys.modules, {"services.order_share_directory_b2": module}):
+            response = app.test_client().get("/check")
+            self.assertEqual(response.status_code, 403)
+            report.assert_not_called()
+            check.return_value = True
+            response = app.test_client().get("/check")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertEqual(response.json["result"], {"ready": False})
+            report.assert_called_once()
