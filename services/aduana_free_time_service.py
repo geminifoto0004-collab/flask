@@ -24,6 +24,8 @@ SAFE_PORT = "902"
 DEFAULT_DAYS = 14
 _REFRESH_LOCK = threading.Lock()
 _SHIP_NEXT_ATTEMPT = {}
+_SHIP_RETRY_NOT_BEFORE = {}
+_OBSERVATION_NEXT_CHECK = {}
 
 
 def normalize_ship(name):
@@ -39,7 +41,13 @@ def parse_eta(s):
         return s.date()
     if isinstance(s, date):
         return s
-    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(s or ""))
+    text = str(s or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[ T])", text):
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
     if not m:
         return None
     try:
@@ -225,24 +233,107 @@ def refresh_aduana(names):
         conn.close()
 
 
+def _shipment_observations(containers):
+    """A changed pickup date (or a new undated container) is a new observation."""
+    observations = {}
+    for c in containers:
+        matched = c.get("matched")
+        ship = normalize_ship(c.get("vessel_name") if matched else c.get("glosa_descripcion"))
+        if ship in ("", "UNKNOWN", "-"):
+            continue
+        delivery = parse_eta(c.get("fecha")) if matched else None
+        code = normalize_container(c.get("glosa_codigo") or c.get("codigo"))
+        key = (ship, "date", delivery.isoformat()) if delivery else (ship, "container", code)
+        observations[key] = delivery
+    return observations
+
+
+def _checked_at(rec):
+    checked = rec.get("checked_at")
+    try:
+        if isinstance(checked, str):
+            checked = datetime.fromisoformat(checked)
+        return checked if isinstance(checked, datetime) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _observation_needs_refresh(candidates, delivery, now):
+    rec = _select_voyage(candidates, delivery, now)
+    if rec is None:
+        return True
+    checked = _checked_at(rec)
+    if checked is None:
+        return True
+    # A recent delivery can belong to a voyage not present in an older snapshot.
+    # Future appointments use today's date as the latest meaningful check date.
+    if delivery and checked.date() < min(delivery, now.date()):
+        return True
+    # New deliveries long after the last arrival merit an early recheck, even
+    # when the fallback selector can technically find an older voyage.
+    arrival = parse_eta(rec.get("ata")) or parse_eta(rec.get("eta"))
+    if delivery and arrival and (delivery - arrival).days > 7:
+        return now - checked >= timedelta(hours=3)
+    return False
+
+
 def schedule_refresh(containers):
-    """Throttle by ship, not globally; new ships can refresh without waiting a day."""
-    ships = {normalize_ship(c.get("vessel_name") if c.get("matched")
-                            else c.get("glosa_descripcion")) for c in containers}
-    ships.difference_update(("", "UNKNOWN", "-"))
+    """Check new shipment observations against TiDB before requesting Aduana."""
+    observations = _shipment_observations(containers)
+    ships = {key[0] for key in observations}
     now = get_chile_time_naive()
     if not ships or not _REFRESH_LOCK.acquire(blocking=False):
         return False
-    for key, deadline in list(_SHIP_NEXT_ATTEMPT.items()):
-        if deadline < now - timedelta(days=7):
-            del _SHIP_NEXT_ATTEMPT[key]
-    due = {ship for ship in ships if now >= _SHIP_NEXT_ATTEMPT.get(ship, datetime.min)}
-    if not due:
+    try:
+        for state in (_SHIP_NEXT_ATTEMPT, _SHIP_RETRY_NOT_BEFORE, _OBSERVATION_NEXT_CHECK):
+            for key, deadline in list(state.items()):
+                if deadline < now - timedelta(days=7):
+                    del state[key]
+        regular = {ship for ship in ships if now >= _SHIP_NEXT_ATTEMPT.get(ship, datetime.min)}
+        pending = {key: delivery for key, delivery in observations.items()
+                   if now >= _OBSERVATION_NEXT_CHECK.get(key, datetime.min)}
+        if not regular and not pending:
+            _REFRESH_LOCK.release()
+            return False
+    except Exception:
         _REFRESH_LOCK.release()
-        return False
+        raise
 
     def work():
+        due = set()
         try:
+            check_ships = regular | {key[0] for key in pending}
+            candidates, _ = read_enrichment(None, check_ships, [], include_candidates=True)
+            checked_now = get_chile_time_naive()
+            # On process restart, reuse a recent persisted snapshot rather than
+            # treating every vessel as new and fetching all three months again.
+            for ship in regular:
+                if ship not in _SHIP_NEXT_ATTEMPT:
+                    stamps = [_checked_at(r) for r in candidates.get(ship, [])]
+                    stamps = [stamp for stamp in stamps if stamp and stamp <= checked_now]
+                    latest = max(stamps) if stamps else None
+                    if latest and checked_now - latest < timedelta(hours=23):
+                        _SHIP_NEXT_ATTEMPT[ship] = latest + timedelta(hours=23)
+                        continue
+                due.add(ship)
+            for key, delivery in pending.items():
+                ship = key[0]
+                if _observation_needs_refresh(candidates.get(ship, []), delivery, checked_now):
+                    due.add(ship)
+                    LOGGER.info("Aduana early refresh needed: ship=%s observation=%s:%s",
+                                ship, key[1], key[2])
+                else:
+                    _OBSERVATION_NEXT_CHECK[key] = checked_now + timedelta(hours=23)
+            # A missing observation may bypass the normal 23h interval, but
+            # never bypass a recent attempt/failure cooldown.
+            blocked = {ship for ship in due
+                       if checked_now < _SHIP_RETRY_NOT_BEFORE.get(ship, datetime.min)}
+            due -= blocked
+            for key in pending:
+                if key[0] in blocked:
+                    _OBSERVATION_NEXT_CHECK[key] = _SHIP_RETRY_NOT_BEFORE[key[0]]
+            if not due:
+                return
             outcome = refresh_aduana(due)
             LOGGER.info("Aduana refresh: %s", outcome)
             missing = set(outcome.get("missing_ships", ()))
@@ -250,11 +341,23 @@ def schedule_refresh(containers):
             for ship in due:
                 hours = 1 if ship in missing else (3 if outcome.get("errors") else 23)
                 _SHIP_NEXT_ATTEMPT[ship] = completed + timedelta(hours=hours)
+                _SHIP_RETRY_NOT_BEFORE[ship] = completed + (
+                    timedelta(hours=hours) if hours != 23 else timedelta(minutes=15))
+            # A successful ship-name match alone does not prove the requested
+            # voyage was found. Recheck the actual observations after one hour.
+            for key in observations:
+                if key[0] in due:
+                    _OBSERVATION_NEXT_CHECK[key] = max(
+                        completed + timedelta(hours=1), _SHIP_RETRY_NOT_BEFORE[key[0]])
         except Exception:
             retry = get_chile_time_naive() + timedelta(hours=1)
-            for ship in due:
+            for ship in due or regular:
                 _SHIP_NEXT_ATTEMPT[ship] = retry
-            LOGGER.exception("Aduana refresh failed for %s; retaining previous snapshot", sorted(due))
+                _SHIP_RETRY_NOT_BEFORE[ship] = retry
+            for key in pending:
+                _OBSERVATION_NEXT_CHECK[key] = retry
+            LOGGER.exception("Aduana refresh failed for %s; retaining previous snapshot",
+                             sorted(due or ships))
         finally:
             _REFRESH_LOCK.release()
     try:
@@ -266,10 +369,8 @@ def schedule_refresh(containers):
 
 
 def _fresh_record(rec, now):
-    checked = rec.get('checked_at')
+    checked = _checked_at(rec)
     try:
-        if isinstance(checked, str):
-            checked = datetime.fromisoformat(checked)
         return bool(checked and timedelta(0) <= now - checked < timedelta(days=3))
     except (TypeError, ValueError):
         return False
