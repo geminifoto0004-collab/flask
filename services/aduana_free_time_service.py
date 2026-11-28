@@ -23,7 +23,7 @@ ROOT = "http://comext.aduana.cl:7001/ManifestacionMaritima/"
 SAFE_PORT = "902"
 DEFAULT_DAYS = 14
 _REFRESH_LOCK = threading.Lock()
-_NEXT_ATTEMPT = datetime.min
+_SHIP_NEXT_ATTEMPT = {}
 
 
 def normalize_ship(name):
@@ -217,41 +217,90 @@ def refresh_aduana(names):
                 (row["programacion"], row["ship_key"], row["ship_name"],
                  row["voyage"], row["eta"], row["ata"], now))
         conn.commit()
-        return {"total": len(records), "matched": len(relevant), "errors": failures}
+        matched_ships = {row["ship_key"] for row in relevant}
+        return {"total": len(records), "matched": len(relevant), "errors": failures,
+                "matched_ships": sorted(matched_ships),
+                "missing_ships": sorted(wanted - matched_ships)}
     finally:
         conn.close()
 
 
 def schedule_refresh(containers):
-    """At most one daemon request per process every 23h; failures retry after 1h."""
-    global _NEXT_ATTEMPT
+    """Throttle by ship, not globally; new ships can refresh without waiting a day."""
     ships = {normalize_ship(c.get("vessel_name") if c.get("matched")
                             else c.get("glosa_descripcion")) for c in containers}
-    ships.discard("")
-    ships.discard("UNKNOWN")
+    ships.difference_update(("", "UNKNOWN", "-"))
     now = get_chile_time_naive()
     if not ships or not _REFRESH_LOCK.acquire(blocking=False):
         return False
-    if now < _NEXT_ATTEMPT:
+    for key, deadline in list(_SHIP_NEXT_ATTEMPT.items()):
+        if deadline < now - timedelta(days=7):
+            del _SHIP_NEXT_ATTEMPT[key]
+    due = {ship for ship in ships if now >= _SHIP_NEXT_ATTEMPT.get(ship, datetime.min)}
+    if not due:
         _REFRESH_LOCK.release()
         return False
-    _NEXT_ATTEMPT = now + timedelta(hours=1)
 
     def work():
-        global _NEXT_ATTEMPT
         try:
-            outcome = refresh_aduana(ships)
+            outcome = refresh_aduana(due)
             LOGGER.info("Aduana refresh: %s", outcome)
-            _NEXT_ATTEMPT = get_chile_time_naive() + timedelta(hours=23)
+            missing = set(outcome.get("missing_ships", ()))
+            completed = get_chile_time_naive()
+            for ship in due:
+                hours = 1 if ship in missing else (3 if outcome.get("errors") else 23)
+                _SHIP_NEXT_ATTEMPT[ship] = completed + timedelta(hours=hours)
         except Exception:
-            LOGGER.exception("Aduana refresh failed; monitor continues using previous snapshot")
+            retry = get_chile_time_naive() + timedelta(hours=1)
+            for ship in due:
+                _SHIP_NEXT_ATTEMPT[ship] = retry
+            LOGGER.exception("Aduana refresh failed for %s; retaining previous snapshot", sorted(due))
         finally:
             _REFRESH_LOCK.release()
-    threading.Thread(target=work, daemon=True, name="aduana-free-time-refresh").start()
+    try:
+        threading.Thread(target=work, daemon=True, name="aduana-free-time-refresh").start()
+    except Exception:
+        _REFRESH_LOCK.release()
+        raise
     return True
 
 
-def read_enrichment(task_id, ship_names, container_names):
+def _fresh_record(rec, now):
+    checked = rec.get('checked_at')
+    try:
+        if isinstance(checked, str):
+            checked = datetime.fromisoformat(checked)
+        return bool(checked and timedelta(0) <= now - checked < timedelta(days=3))
+    except (TypeError, ValueError):
+        return False
+
+
+def _select_voyage(records, delivery, now):
+    """Use actual arrival when available; never resolve a same-day tie by ID."""
+    delivery = parse_eta(delivery)
+    records = list({str(r['programacion']): r for r in records}.values())
+    if not delivery:
+        return records[0] if len(records) == 1 and _fresh_record(records[0], now) else None
+    ranked = []
+    for rec in records:
+        ata = parse_eta(rec.get('ata'))
+        arrival = ata or parse_eta(rec.get('eta'))
+        if arrival and 0 <= (delivery - arrival).days <= 40:
+            ranked.append((arrival, rec, ata))
+    if not ranked:
+        return None
+    latest = max(item[0] for item in ranked)
+    best = [item for item in ranked if item[0] == latest]
+    if len(best) != 1:
+        return None
+    arrival, rec, ata = best[0]
+    # Old confirmed arrivals may survive a temporary outage only when close to pickup.
+    if _fresh_record(rec, now) or (ata and ata <= now.date() and (delivery - arrival).days <= 7):
+        return rec
+    return None
+
+
+def read_enrichment(task_id, ship_names, container_names, include_candidates=False):
     """Single pair of DB reads, no network; on unavailable tables fail open."""
     ship_keys = {normalize_ship(s) for s in ship_names if normalize_ship(s)}
     codes = {normalize_container(c) for c in container_names if normalize_container(c)}
@@ -269,16 +318,14 @@ def read_enrichment(task_id, ship_names, container_names):
         vessels = {}
         for key in names:
             matching = [r for r in raw if r["ship_key"] == key and
+                        parse_eta(r["eta"]) is not None and
                         abs((parse_eta(r["eta"]) - now.date()).days) <= 40]
-            # Same ship with multiple voyages = ambiguous. Refuse guessing.
-            by_prog = {r["programacion"]: r for r in matching}
-            if len(by_prog) == 1:
-                candidate = next(iter(by_prog.values()))
-                # Prevent showing arbitrarily stale cached ETAs.
-                checked = candidate["checked_at"]
-                if isinstance(checked, str):
-                    checked = datetime.fromisoformat(checked)
-                if checked and now - checked < timedelta(days=3):
+            if include_candidates:
+                if matching:
+                    vessels[key] = matching
+            else:
+                candidate = _select_voyage(matching, None, now)
+                if candidate:
                     vessels[key] = candidate
         overrides = {}
         if task_id and codes and vessels:
@@ -303,8 +350,29 @@ def enrich_groups(matched_groups, unmatched_groups, task_id=None, today=None):
     all_groups = list(matched_groups) + list(unmatched_groups)
     vessels, overrides = read_enrichment(task_id,
         [g["nave"] for g in all_groups],
-        [c["contenedor"] for g in all_groups for c in g["contenedores"]])
-    today = today or get_chile_time_naive().date()
+        [c["contenedor"] for g in all_groups for c in g["contenedores"]], include_candidates=True)
+    now = get_chile_time_naive()
+    today = today or now.date()
+    # Split a ship into separate cards only when its containers resolve to different voyages.
+    # Keep the original lists in place: report callers use them after enrichment.
+    for groups in (matched_groups, unmatched_groups):
+        split = []
+        for group in groups:
+            candidates = vessels.get(normalize_ship(group["nave"]), [])
+            buckets = {}
+            for entry in group["contenedores"]:
+                rec = _select_voyage(candidates, entry.get("fecha_entrega"), now)
+                key = str(rec["programacion"]) if rec else None
+                if key not in buckets:
+                    buckets[key] = (rec, [])
+                buckets[key][1].append(entry)
+            for rec, entries in buckets.values():
+                split.append(dict(group, contenedores=entries, count=len(entries),
+                                  _aduana_record=rec))
+            if not buckets:
+                split.append(dict(group, _aduana_record=None))
+        groups[:] = split
+    all_groups = list(matched_groups) + list(unmatched_groups)
     # Excel values are a separate optional read-only layer. Missing table/DB never
     # interrupts Monitor; manual per-voyage overrides always take priority.
     try:
@@ -317,7 +385,7 @@ def enrich_groups(matched_groups, unmatched_groups, task_id=None, today=None):
         LOGGER.warning("Optional Excel free-time lookup failed: %s", type(exc).__name__)
         excel_days = {}
     for group in all_groups:
-        rec = vessels.get(normalize_ship(group["nave"]))
+        rec = group.pop("_aduana_record", None)
         group["eta"] = parse_eta(rec["eta"]).strftime("%d/%m/%Y") if rec else None
         group["arrival_programacion"] = rec["programacion"] if rec else None
         ship_calc = calculate(rec["eta"], at=today) if rec else None
@@ -367,8 +435,10 @@ def save_manual_override(task_id, container_no, free_days=None, loading_date=Non
     if len(matched) != 1:
         raise ValueError("Container is not unique in the current monitor")
     ship = matched[0]["buque"]
-    vessel, _ = read_enrichment(task_id, [ship], [code])
-    record = vessel.get(normalize_ship(ship))
+    vessel, _ = read_enrichment(task_id, [ship], [code], include_candidates=True)
+    record = _select_voyage(vessel.get(normalize_ship(ship), []),
+                            matched[0].get("_fecha_dt") or matched[0].get("fecha"),
+                            get_chile_time_naive())
     if not record:
         raise ValueError("Aduana voyage is missing/ambiguous; refuse to attach days to a wrong shipment")
     if free_days in (None, ""):
