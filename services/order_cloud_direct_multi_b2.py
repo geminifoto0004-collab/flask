@@ -324,7 +324,10 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
                 owner_cache[cache_key] = resolved
         order_number, customer_key, workflow_key = resolved
         existing = _existing_asset(order_number, workflow_key, asset_sha256, conn=conn)
-        if existing:
+        force_backend = str(payload.get('force_reupload_backend') or '').strip().lower()
+        if force_backend and (force_backend not in _ALLOWED_BACKENDS or not backend_ready(force_backend)):
+            raise ValueError('force_reupload_backend is invalid or not configured')
+        if existing and not force_backend:
             backend = str(existing.get('storage_backend') or PRIMARY).strip().lower()
             if backend in _ALLOWED_BACKENDS and backend_ready(backend) and existing.get('object_key'):
                 return {
@@ -344,6 +347,23 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
             file_size = 0
         if file_size > _LEGACY_MAX_BYTES:
             raise ValueError('file_size is outside the allowed range')
+
+        if force_backend:
+            # A bounded sync-time B2 health probe may authorize a local re-upload
+            # to the other readable bucket. Keep the indexed key stable and do not
+            # probe/list either bucket; metadata moves only after PUT+register.
+            if existing and existing.get('object_key'):
+                object_key = str(existing['object_key'])
+            upload_url = _presigned_put(force_backend, object_key, content_type, seconds=expires_seconds)
+            return {
+                'exists': False, 'reused': False, 'variant': 'image',
+                'sha256': asset_sha256, 'asset_sha256': asset_sha256,
+                'content_type': content_type, 'file_size': file_size,
+                'object_key': object_key, 'storage_backend': force_backend,
+                'upload_url': upload_url, 'expires_seconds': expires_seconds,
+                'upload_mode': 'sync_b2_failover_reupload',
+                'render_receives_image_bytes': False, 'b2_head_calls_per_image': 0,
+            }
 
         # Manual repair can explicitly skip historical B2 existence probing.
         # Those items are already known failures and use SHA-derived object keys, so a
