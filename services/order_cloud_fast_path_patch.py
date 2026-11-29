@@ -9,15 +9,11 @@ PUT and writes metadata without a second B2 HEAD round trip.
 
 
 def _configured_backend(svc, avoid_backend=""):
-    avoid = str(avoid_backend or "").strip().lower()
-    ordered = ["b2_primary", "b2_secondary"]
-    if avoid in svc.BACKENDS:
-        ordered = [x for x in ordered if x != avoid] + [avoid]
-    for backend in ordered:
-        cfg = svc._backend_config(backend, required=False)
-        if cfg.get("configured"):
-            return backend, cfg
-    raise RuntimeError("Primary / Secondary B2 are not configured")
+    backend = "b2_primary"
+    cfg = svc._backend_config(backend, required=False)
+    if cfg.get("configured"):
+        return backend, cfg
+    raise RuntimeError("Primary B2 is not configured; new image upload deferred")
 
 
 def fast_backend_health(force=False):

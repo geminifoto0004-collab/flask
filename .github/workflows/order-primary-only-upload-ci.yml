@@ -1,0 +1,26 @@
+name: ORDER Primary-only new image tests
+on:
+  push:
+    branches: ['fix/order-primary-only-new-images']
+  pull_request:
+    paths:
+      - 'services/order_cloud_customer_storage.py'
+      - 'services/order_cloud_direct_multi_b2.py'
+      - 'services/order_cloud_multi_b2_auto.py'
+      - 'services/order_cloud_fast_path_patch.py'
+      - 'services/order_cloud_asset_service.py'
+      - 'tests/test_order_primary_only_upload.py'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile services/order_cloud_customer_storage.py services/order_cloud_direct_multi_b2.py services/order_cloud_multi_b2_auto.py services/order_cloud_fast_path_patch.py services/order_cloud_asset_service.py
+      - run: python -m unittest discover -s tests -p 'test_order_primary_only_upload.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_b2_stable_presign.py' -v

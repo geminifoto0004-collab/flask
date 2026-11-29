@@ -1,7 +1,7 @@
 """Customer-pinned B2 storage policy for ORDER share images.
 
 Rules enforced here:
-- one customer is pinned to one B2 for all NEW images;
+- all new image PUTs use Primary; legacy pointers and pending intents keep their actual backend;
 - existing TiDB pointers always win and are never moved just because a backend is slow;
 - timeout/403 never triggers a cross-B2 retry;
 - physical object keys are stable per customer+image SHA, independent of order/workflow;
@@ -133,15 +133,31 @@ def _derive_assignment(customer_key):
         )
         return ranked[0][0], "existing_majority"
 
-    selected = _hash_backend(customer_key)
-    if backend_ready(selected):
-        return selected, "customer_hash_50_50"
-    alternate = SECONDARY if selected == PRIMARY else PRIMARY
-    if backend_ready(alternate):
-        # This fallback is only used while the customer has NO assignment and NO assets.
-        # Once persisted, the assignment is immutable unless an administrator resets it.
-        return alternate, "customer_hash_config_fallback"
-    return selected, "customer_hash_unconfigured"
+    # Keep historical assignments for inspection; new customers no longer hash-split.
+    return PRIMARY, "primary_only_new_images"
+
+
+def new_image_backend():
+    """New writes use the configured paid Primary; never choose Secondary."""
+    if not backend_ready(PRIMARY):
+        raise RuntimeError("Primary B2 is not configured; new image upload deferred")
+    return PRIMARY
+
+
+def _validate_canonical_registration(backend, object_key, intent, existing):
+    """Grandfather an exact prior intent or registered pointer; never move it."""
+    if intent:
+        if str(intent.get("object_key") or "").strip() != object_key:
+            raise ValueError("direct-register object_key does not match pending upload intent")
+        if str(intent.get("storage_backend") or "").strip().lower() != backend:
+            raise ValueError("direct-register backend does not match pending upload intent")
+        return
+    if backend == PRIMARY:
+        return
+    if (existing and str(existing.get("object_key") or "").strip() == object_key
+            and str(existing.get("storage_backend") or "").strip().lower() == backend):
+        return
+    raise ValueError("new canonical image must use Primary B2; no matching legacy intent")
 
 
 def assigned_backend(customer_key):
@@ -363,7 +379,8 @@ def _customer_pinned_direct_upload():
                 raise ValueError("optimized image exceeds 1,000,000-byte policy")
 
             order_number, customer_key, workflow_key = direct._resolve_owner(order_number, workflow_key)
-            customer_backend = assigned_backend(customer_key)
+            # Existing assets and old intents below remain on their recorded backend.
+            customer_backend = PRIMARY
             asset_key = asset_service._asset_key(order_number, workflow_key, sha256_hex)
 
             exact = direct._existing_asset(order_number, workflow_key, sha256_hex)
@@ -470,13 +487,14 @@ def _customer_pinned_direct_upload():
                     },
                 }})
 
-            if not backend_ready(customer_backend):
+            if not backend_ready(PRIMARY):
                 return jsonify({
                     "ok": False,
-                    "error": "assigned customer B2 backend is unavailable; retry later without switching backend",
-                    "storage_backend": customer_backend,
+                    "error": "Primary B2 is not configured; retry later without switching backend",
+                    "storage_backend": PRIMARY,
                     "cross_backend_retry_allowed": False,
                 }), 503
+            customer_backend = new_image_backend()
 
             object_key = stable_object_key(customer_key, sha256_hex, content_type)
             intent = _intent_put(
@@ -544,17 +562,12 @@ def _customer_pinned_direct_upload():
         if object_key not in {stable_key, old_scoped_key, legacy_key}:
             raise ValueError("object_key does not match accepted canonical/legacy paths")
         if object_key == stable_key:
-            pinned = assigned_backend(customer_key)
-            if backend != pinned:
-                raise ValueError("new canonical object must use the customer's assigned B2 backend")
             if file_size > direct._NEW_IMAGE_MAX_BYTES:
                 raise ValueError("optimized image exceeds 1,000,000-byte policy")
             intent = _intent_get(asset_key)
-            if intent:
-                if str(intent.get("object_key") or "").strip() != object_key:
-                    raise ValueError("direct-register object_key does not match pending upload intent")
-                if str(intent.get("storage_backend") or "").strip().lower() != backend:
-                    raise ValueError("direct-register backend does not match pending upload intent")
+            existing = (direct._existing_asset(order_number, workflow_key, sha256_hex)
+                        if not intent and backend != PRIMARY else None)
+            _validate_canonical_registration(backend, object_key, intent, existing)
 
         result = direct._upsert_registered_asset(
             order_number, customer_key, workflow_key, sha256_hex, object_key,
@@ -567,7 +580,7 @@ def _customer_pinned_direct_upload():
         )
         result["render_received_image_bytes"] = False
         result["b2_head_calls"] = 0
-        result["customer_assignment"] = assigned_backend(customer_key)
+        result["customer_assignment"] = PRIMARY
         return jsonify({"ok": True, "result": result})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400

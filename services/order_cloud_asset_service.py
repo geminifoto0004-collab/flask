@@ -627,16 +627,14 @@ def backend_health(force=False):
 
 
 def _select_backend(avoid_backend=""):
-    avoid_backend = str(avoid_backend or "").strip().lower()
-    health = backend_health(force=True)
-    candidates = ["b2_primary", "b2_secondary"]
-    if avoid_backend in BACKENDS:
-        candidates = [x for x in candidates if x != avoid_backend] + [avoid_backend]
-    for backend in candidates:
-        item = health["primary"] if backend == "b2_primary" else health["secondary"]
-        if item.get("status") == "ok":
-            return backend, health
-    raise RuntimeError("Primary / Secondary B2 are unavailable")
+    # New writes never fail over. Existing object discovery remains dual-backend.
+    cfg = _backend_config("b2_primary", required=False)
+    if not cfg.get("configured"):
+        raise RuntimeError("Primary B2 is not configured; new image upload deferred")
+    return "b2_primary", {
+        "primary": {"status": "not_probed"},
+        "secondary": {"status": "not_probed"},
+    }
 
 
 def direct_presign(order_number, workflow_key, sha256_hex, content_type, file_size,
@@ -862,7 +860,7 @@ def register_existing_image(order_number, workflow_key, sha256_hex, content_type
 
 
 def upload_image(order_number, workflow_key, data, content_type, source_site=None, expected_sha256=None):
-    """Render-proxy fallback. Try Primary then Secondary B2."""
+    """Legacy Render-proxy fallback: new uploads use Primary only."""
     content_type = _validate_content_type(content_type)
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ValueError("image is empty")
@@ -877,7 +875,7 @@ def upload_image(order_number, workflow_key, data, content_type, source_site=Non
 
     health = backend_health(force=True)
     errors = []
-    for backend in BACKENDS:
+    for backend in ("b2_primary",):
         h = health["primary"] if backend == "b2_primary" else health["secondary"]
         if h.get("status") != "ok":
             continue

@@ -4,7 +4,7 @@ Rules:
 - Prefer primary while its Class-B HEAD probe is healthy.
 - If primary is unreadable (403/cap/config/network), use secondary automatically.
 - Cache probe results so bulk uploads do NOT spend one Class-B request per image.
-- The image upload itself still uses PUT only; TiDB stores the selected backend.
+- New ORDER image PUTs use Primary only; readable-backend probes remain diagnostic.
 """
 from __future__ import annotations
 
@@ -194,47 +194,9 @@ def select_readable_backend(force_probe=False):
 
 
 def put_auto(object_key, data, content_type, metadata=None, cache_control=None):
-    """Select a readable backend, PUT there, and fail over on write failure."""
-    selected, selection = select_readable_backend(force_probe=False)
-    try:
-        put_to_backend(
-            selected,
-            object_key,
-            data,
-            content_type,
-            metadata=metadata,
-            cache_control=cache_control,
-        )
-        return selected, selection
-    except Exception as first_exc:
-        invalidate_backend_health(selected)
-        other = SECONDARY if selected == PRIMARY else PRIMARY
-        other_health = probe_backend_class_b(other, force=False)
-        if other_health.get('class_b_ok'):
-            try:
-                put_to_backend(
-                    other,
-                    object_key,
-                    data,
-                    content_type,
-                    metadata=metadata,
-                    cache_control=cache_control,
-                )
-                selection['selected'] = other
-                selection['write_failover_from'] = selected
-                selection['write_failover_error'] = f'{type(first_exc).__name__}: {first_exc}'
-                if other == PRIMARY:
-                    selection['primary'] = other_health
-                else:
-                    selection['secondary'] = other_health
-                return other, selection
-            except Exception as second_exc:
-                raise RuntimeError(
-                    'Both readable B2 upload attempts failed: '
-                    f'{selected}: {type(first_exc).__name__}: {first_exc} | '
-                    f'{other}: {type(second_exc).__name__}: {second_exc}'
-                ) from second_exc
-        raise RuntimeError(
-            f'Selected B2 upload failed and alternate backend is not readable: '
-            f'{selected}: {type(first_exc).__name__}: {first_exc}'
-        ) from first_exc
+    """Legacy ORDER upload path: new PUTs use Primary only, no failover."""
+    if not backend_ready(PRIMARY):
+        raise RuntimeError("Primary B2 is not configured; new image upload deferred")
+    put_to_backend(PRIMARY, object_key, data, content_type,
+                   metadata=metadata, cache_control=cache_control)
+    return PRIMARY, {"selected": PRIMARY, "mode": "primary_only_new_images"}

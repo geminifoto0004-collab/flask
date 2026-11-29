@@ -267,14 +267,10 @@ def _upsert_registered_asset(order_number, customer_key, workflow_key, sha256_he
 
 
 def _choose_upload_backend(avoid_backend=''):
-    """Choose one configured/readable backend. Avoid is used only for direct-B2 failover."""
-    backend, selection = select_readable_backend(force_probe=False)
-    avoid_backend = str(avoid_backend or '').strip().lower()
-    if avoid_backend and backend == avoid_backend:
-        alternate = SECONDARY if backend == PRIMARY else PRIMARY
-        if alternate in _ALLOWED_BACKENDS and backend_ready(alternate):
-            backend = alternate
-    return backend, selection
+    """New images go to Primary only. No B2 read preflight or cross-bucket retry."""
+    if not backend_ready(PRIMARY):
+        raise RuntimeError('Primary B2 is not configured; new image upload deferred')
+    return PRIMARY, {'selected': PRIMARY, 'mode': 'primary_only_new_images'}
 
 
 def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_backend=None,
@@ -295,7 +291,9 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
         if thumb_size <= 0 or thumb_size > 2_000_000:
             raise ValueError('thumbnail file_size is outside the allowed range')
         requested_backend = str(payload.get('storage_backend') or '').strip().lower()
-        backend = requested_backend or selected_backend
+        # A legacy thumbnail must follow the WEB object, not the batch's
+        # default destination for new images. Explicit backend comes from WEB presign.
+        backend = requested_backend
         if not backend:
             from services.order_cloud_multi_b2 import storage_backend_for_sha
             backend = storage_backend_for_sha(asset_sha256)
@@ -433,32 +431,10 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
     else:
         object_key = _object_key(asset_sha256, content_type)
 
-    backend = selected_backend
-    # Manual repair must not depend on synthetic Class-B/read probes. Reuse the
-    # customer's persisted storage assignment and let the real PUT decide whether
-    # the backend is writable. This also supports B2 application keys restricted
-    # to customer/object prefixes, where a fake health-probe key legitimately 403s.
-    if not backend and bool(payload.get('skip_existing_probe')) and customer_key:
-        try:
-            from services.order_cloud_customer_storage import assigned_backend
-            repair_backend = assigned_backend(customer_key)
-            if backend_ready(repair_backend):
-                backend = repair_backend
-                selection = {
-                    'selected': backend,
-                    'mode': 'customer_assignment_no_read_probe',
-                }
-        except Exception as exc:
-            print(
-                f'[ORDER Cloud] repair backend assignment unavailable '
-                f'order={order_number} error={type(exc).__name__}: {exc}'
-            )
-    if not backend:
-        backend, selection = _choose_upload_backend(payload.get('avoid_backend'))
-    elif str(payload.get('avoid_backend') or '').strip().lower() == backend:
-        alt = SECONDARY if backend == PRIMARY else PRIMARY
-        if backend_ready(alt):
-            backend = alt
+    # Only reached for a genuinely new PUT; existing metadata/object reuse above
+    # still keeps its actual location. Never honor a stale Secondary selection
+    # or avoid_backend=Primary for a new upload.
+    backend, selection = _choose_upload_backend(payload.get('avoid_backend'))
 
     upload_url = _presigned_put(backend, object_key, content_type, seconds=expires_seconds)
     result = {
