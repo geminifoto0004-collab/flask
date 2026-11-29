@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 import boto3
 from botocore.config import Config
-from flask import Response, redirect, request
+from flask import Response, has_request_context, redirect, request
 
 from blueprints.b2_test_bp import b2_test_bp
 from database import get_cursor, get_db_connection, get_row_dict
@@ -242,6 +242,12 @@ def _signed_get(asset, seconds=600):
     backend = str((asset or {}).get('storage_backend') or PRIMARY).strip().lower()
     if backend not in _ALLOWED_BACKENDS:
         backend = PRIMARY
+    # Browser image failures retry this same authenticated share endpoint once
+    # with b2_failover=1. This signs the exact indexed object key on the other
+    # configured B2; it never guesses a key or bypasses share authorization.
+    if has_request_context() and request.args.get('b2_failover') == '1':
+        backend = SECONDARY if backend == PRIMARY else PRIMARY
+        config_for_backend(backend, required=True)
     cdn_url = _cdn_asset_url(dict(asset, storage_backend=backend))
     if cdn_url:
         return cdn_url, backend
