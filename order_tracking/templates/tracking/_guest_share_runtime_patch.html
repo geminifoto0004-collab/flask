@@ -11,6 +11,10 @@
 .cover-dots{position:absolute;left:50%;bottom:7px;z-index:4;display:flex;max-width:80%;gap:4px;transform:translateX(-50%);pointer-events:none}
 .cover-dots i{display:block;width:5px;height:5px;border-radius:50%;background:rgba(255,255,255,.58);box-shadow:0 0 0 1px rgba(0,0,0,.08)}
 .cover-dots i.active{width:6px;height:6px;background:#fff}
+.cover-image-error{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:14px;background:rgba(20,21,24,.82);color:#fff;text-align:center;font-size:13px;font-weight:700}
+.cover-image-error button,.detail-image-error button{border:0;border-radius:999px;padding:7px 13px;background:#fff;color:#222;font:inherit;cursor:pointer}
+.detail-image-error{display:flex;min-height:120px;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;color:#555;text-align:center}
+.cover-slide img.order-image-failed,.media-slide img.order-image-failed{visibility:hidden}
 </style>
 <script>
 (function(){
@@ -36,6 +40,40 @@ const VISITOR_STATUS_LABELS={
 function visitorLang(){
   try{return localStorage.getItem('tracking_ui_language')==='zh_cn'?'zh_cn':'es'}catch(_){return'es'}
 }
+function attachImageFailureState(img,kind){
+  if(!img||img.dataset.orderFailureBound==='1')return;
+  img.dataset.orderFailureBound='1';
+  img.addEventListener('load',function(){
+    const host=img.closest('.cover-slide,.media-slide');
+    const box=host&&host.querySelector('.order-image-error');
+    if(box)box.remove();
+    img.classList.remove('order-image-failed');
+    const placeholder=host&&host.querySelector('.img-placeholder');
+    if(placeholder)placeholder.remove();
+  });
+  img.addEventListener('error',function(){
+    img.classList.add('order-image-failed');
+    const host=kind==='cover'?img.closest('.cover-slide'):img.closest('.media-slide');
+    if(!host||host.querySelector('.order-image-error'))return;
+    const box=document.createElement('span');
+    box.className='order-image-error '+(kind==='cover'?'cover-image-error':'detail-image-error');
+    const label=document.createElement('span');
+    label.textContent=visitorLang()==='zh_cn'?'圖片暫時無法讀取':'Imagen temporalmente no disponible';
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=visitorLang()==='zh_cn'?'重試':'Reintentar';
+    button.addEventListener('click',function(event){
+      event.preventDefault();event.stopPropagation();
+      box.remove();img.classList.remove('order-image-failed');img.removeAttribute('src');
+      const source=img.dataset.src||img.dataset.thumb||img.dataset.full||'';
+      if(source)img.src=source;
+    });
+    box.append(label,button);host.appendChild(box);
+  });
+}
+document.querySelectorAll('.cover-img,.detail-img').forEach(function(img){
+  attachImageFailureState(img,img.classList.contains('cover-img')?'cover':'detail');
+});
 function visitorStatusLabel(value){
   const key=String(value||'').trim().toUpperCase();
   const lang=visitorLang();
@@ -93,6 +131,7 @@ document.querySelectorAll('.tile[data-order]').forEach(function(tile){
     slide.appendChild(img);
     track.appendChild(slide);
     slideImages.push(img);
+    attachImageFailureState(img,'cover');
   });
 
   const counter=document.createElement('span');
