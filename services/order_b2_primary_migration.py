@@ -231,7 +231,7 @@ def execute_one(customer_key, plan_id, *, preview_fn=preview, switch_fn=switch_t
             copies.append(ensure_primary(primary, secondary, spec, is_missing))
         # Verify both catalogs again before changing either pointer.
         require(preview_fn(customer_key)["plan_id"] == plan_id, "preview_changed_after_copy")
-        states = {}
+        states = {target: "not_attempted" for target in TARGETS}
         for target in TARGETS:
             try:
                 switch_fn(target, row)
@@ -241,7 +241,7 @@ def execute_one(customer_key, plan_id, *, preview_fn=preview, switch_fn=switch_t
                 break
         complete = all(states.get(t) == "confirmed_primary" for t in TARGETS)
         refresh = "not_queued"
-        if states:
+        if any(value == "confirmed_primary" for value in states.values()):
             try:
                 if refresh_fn is None:
                     from services.order_public_share_fast import invalidate_asset_cache, invalidate_customer_space_cache
