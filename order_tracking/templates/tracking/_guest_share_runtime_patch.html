@@ -36,6 +36,18 @@ const VISITOR_STATUS_LABELS={
 function visitorLang(){
   try{return localStorage.getItem('tracking_ui_language')==='zh_cn'?'zh_cn':'es'}catch(_){return'es'}
 }
+// Retry a failed public-share image against the other configured B2 once.
+document.addEventListener('error',function(event){
+  const img=event.target;
+  if(!(img instanceof HTMLImageElement)||img.dataset.orderB2FailoverTried==='1')return;
+  let url;
+  try{url=new URL(img.currentSrc||img.src,window.location.href)}catch(_){return}
+  if(!/^\/share\/[^/]+\/(?:image|asset|thumb)\/[^/]+$/.test(url.pathname))return;
+  if(url.searchParams.get('b2_failover')==='1')return;
+  img.dataset.orderB2FailoverTried='1';
+  url.searchParams.set('b2_failover','1');
+  img.src=url.href;
+},true);
 function visitorStatusLabel(value){
   const key=String(value||'').trim().toUpperCase();
   const lang=visitorLang();
