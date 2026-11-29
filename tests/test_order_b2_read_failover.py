@@ -93,7 +93,8 @@ class B2ReadFailoverTests(unittest.TestCase):
         self.assertIn("document.addEventListener('error'", text)
         self.assertIn("img.dataset.orderB2FailoverTried==='1'", text)
         self.assertIn("url.searchParams.set('b2_failover','1')", text)
-        self.assertIn("/(?:image|asset|thumb)/", text)
+        self.assertIn("(?:image|asset|thumb)", text)
+        self.assertIn("/^\\/share\\/", text)
 
 
 if __name__ == "__main__":
