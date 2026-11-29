@@ -605,6 +605,68 @@ def _cloud_share_directory_preflight():
     return response
 
 
+@b2_test_bp.route("/admin/order-shares/b2-primary-migration", methods=["GET", "POST"])
+def _cloud_share_b2_primary_migration():
+    """Logged-in admin, CSRF-bound preview, explicit one-asset migration."""
+    import hmac
+    import secrets
+    from flask import render_template_string
+    from services.order_b2_primary_migration import preview, execute_one, MigrationError
+    if not _cloud_admin_allowed():
+        if request.method == "GET":
+            return redirect(url_for("login", next=request.full_path))
+        return jsonify(ok=False, error="admin login required"), 403
+    customer = str((request.form if request.method == "POST" else request.args).get("customer") or "").strip()
+    plan, result, error, csrf = None, None, None, ""
+    if request.method == "POST":
+        saved = session.pop("order_primary_migration_preview", {}) or {}
+        valid = (saved.get("customer") == customer and saved.get("plan_id")
+                 and float(saved.get("expires") or 0) >= time.time()
+                 and hmac.compare_digest(str(saved.get("csrf") or ""), str(request.form.get("csrf") or ""))
+                 and request.form.get("confirm") == "COPY_AND_SWITCH")
+        if not valid:
+            return jsonify(ok=False, error="migration preview expired or confirmation invalid"), 403
+        try:
+            result = execute_one(customer, saved["plan_id"])
+        except MigrationError as exc:
+            error = str(exc)
+        except Exception:
+            error = "migration_unconfirmed"
+    if customer:
+        try:
+            plan = preview(customer)
+            if plan.get("asset"):
+                csrf = secrets.token_urlsafe(32)
+                session["order_primary_migration_preview"] = {
+                    "customer": customer, "plan_id": plan["plan_id"], "csrf": csrf,
+                    "expires": time.time() + 600,
+                }
+        except MigrationError as exc:
+            error = error or str(exc)
+        except Exception:
+            error = error or "preview_unavailable"
+    response = make_response(render_template_string('''<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ORDER B2 主桶遷移</title>
+<style>body{font:16px system-ui,sans-serif;margin:24px auto;padding:0 18px;max-width:680px;line-height:1.6}input,button{font:inherit;padding:8px 12px;margin:6px 0}button{cursor:pointer}pre{white-space:pre-wrap;background:#eee;padding:12px;border-radius:6px}.notice{background:#fff1dc;padding:12px;border-radius:6px}</style>
+<h1>ORDER B2 主桶遷移</h1>
+<p>Secondary → Primary。僅複製和驗證現有圖片，確認後更新兩個 TiDB。Secondary 原件永遠不在此功能刪除。</p>
+<form method="get"><label>客戶名稱 <input name="customer" value="{{ customer }}" maxlength="191" required></label><button>唯讀預覽</button></form>
+{% if error %}<p role="alert" class="notice">未確認：{{ error }}。不應重複大量執行。</p>{% endif %}
+{% if result %}<h2>本次結果</h2><pre>{{ result | tojson(indent=2) }}</pre>{% endif %}
+{% if plan %}<h2>待遷移：{{ plan.remaining }} 筆圖片索引</h2>
+<p>TiDB1 Secondary：{{ plan.secondary_counts.TIDB1 }}；TiDB2 Secondary：{{ plan.secondary_counts.TIDB2 }}</p>
+{% if plan.asset %}<p>下一筆訂單：{{ plan.asset.order_number }}；WEB {{ plan.asset.file_size }} bytes。
+{% if plan.asset.thumb_object_key %}包括已登記縮圖。{% endif %}</p>
+<p class="notice">請先停止 HOME／COMPANY 圖片同步及完整核對，避免同時更新圖片索引。每次只處理一筆。來源讀取、內容驗證、條件式寫入或兩庫確認失敗時不宣稱完成；已複製檔案保留供下次使用。</p>
+<form method="post"><input type="hidden" name="customer" value="{{ customer }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" name="confirm" value="COPY_AND_SWITCH">確認複製並更新下一筆索引</button></form>
+{% else %}<p>兩個 TiDB 沒有待遷移的有效 Secondary 圖片索引。尚不代表所有歷史物件皆已遷移。</p>{% endif %}{% endif %}
+</html>''', customer=customer, plan=plan, result=result, error=error, csrf=csrf))
+    response.headers["Cache-Control"] = "no-store, private, max-age=0"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
+
 @b2_test_bp.route("/admin/order-shares", methods=["GET"])
 def _cloud_share_admin_page():
     """Render-hosted share control panel. Does not depend on desktop ORDER being online."""

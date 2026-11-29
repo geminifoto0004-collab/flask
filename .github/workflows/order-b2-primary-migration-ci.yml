@@ -1,0 +1,23 @@
+name: ORDER B2 primary migration tests
+on:
+  push:
+    branches: ['fix/order-b2-primary-migration']
+  pull_request:
+    paths:
+      - 'services/order_b2_primary_migration.py'
+      - 'services/order_share_admin_runtime_patch.py'
+      - 'tests/test_order_b2_primary_migration.py'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile services/order_b2_primary_migration.py services/order_share_admin_runtime_patch.py
+      - run: python -m unittest discover -s tests -p 'test_order_b2_primary_migration.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_b2_indexed_audit.py' -v
