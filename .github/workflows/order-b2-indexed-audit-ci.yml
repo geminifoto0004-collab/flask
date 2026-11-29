@@ -1,0 +1,25 @@
+name: ORDER indexed B2 audit tests
+on:
+  push:
+    branches: ['fix/order-b2-indexed-audit']
+  pull_request:
+    paths:
+      - 'services/order_cloud_asset_service.py'
+      - 'tests/test_order_b2_indexed_audit.py'
+      - 'tests/test_order_b2_cap_breaker_v287.py'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile services/order_cloud_asset_service.py
+      - run: python -m unittest discover -s tests -p 'test_order_b2_indexed_audit.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_b2_cap_breaker_v287.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_primary_only_upload.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_b2_stable_presign.py' -v

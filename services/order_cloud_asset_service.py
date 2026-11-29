@@ -10,6 +10,7 @@ import json
 import os
 import re
 import threading
+import time
 from urllib.parse import quote
 
 import boto3
@@ -28,6 +29,21 @@ ALLOWED_IMAGE_TYPES = {
 }
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 BACKENDS = ("b2_primary", "b2_secondary")
+
+# Process-local audit cooldown; never affects customer image reads.
+_AUDIT_CAP_LOCK = threading.Lock()
+_AUDIT_CAP_UNTIL = {}
+_AUDIT_CAP_COOLDOWN_SECONDS = 3600
+
+
+def _audit_cap_blocked(backend):
+    with _AUDIT_CAP_LOCK:
+        return _AUDIT_CAP_UNTIL.get(backend, 0) > time.monotonic()
+
+
+def _audit_mark_cap(backend):
+    with _AUDIT_CAP_LOCK:
+        _AUDIT_CAP_UNTIL[backend] = time.monotonic() + _AUDIT_CAP_COOLDOWN_SECONDS
 
 
 def _backend_config(name="b2_primary", required=False):
@@ -742,6 +758,37 @@ def check_image_hash(sha256_hex, content_type):
     return {"exists": False, "sha256": sha256_hex, "content_type": content_type, "file_size": None}
 
 
+def _audit_indexed_locations(hashes):
+    """Read registered keys once per batch; no inferred customer path."""
+    locations = {}
+    conn = get_db_connection()
+    try:
+        cur = get_cursor(conn)
+        values = sorted(set(hashes))
+        for offset in range(0, len(values), 200):
+            part = values[offset:offset + 200]
+            placeholders = ",".join("?" for _ in part)
+            cur.execute(
+                f"""SELECT DISTINCT sha256, content_type, storage_backend, object_key
+                    FROM cloud_assets WHERE active=TRUE AND sha256 IN ({placeholders})""",
+                part,
+            )
+            for raw in cur.fetchall() or []:
+                row = get_row_dict(raw, cur) or {}
+                identity = (str(row.get("sha256") or "").lower(),
+                            str(row.get("content_type") or "").lower())
+                backend = str(row.get("storage_backend") or "").strip().lower()
+                key = str(row.get("object_key") or "").strip()
+                if (backend not in BACKENDS or not key
+                        or not key.startswith(("customers/", "order-cloud/images/"))):
+                    locations.setdefault(identity, set()).add((None, None))
+                else:
+                    locations.setdefault(identity, set()).add((backend, key))
+    finally:
+        conn.close()
+    return locations
+
+
 def check_image_hash_batch(items, max_workers=12):
     """Check up to 500 B2 image hashes with one backend-health probe per batch."""
     if not isinstance(items, list) or not 1 <= len(items) <= 500:
@@ -767,6 +814,8 @@ def check_image_hash_batch(items, max_workers=12):
 
     # Health checks are expensive (one S3 list request per configured bucket).
     # Do them once for the batch, not once for every image.
+    # Unknown TiDB state must not cause blind scans of both buckets.
+    indexed = _audit_indexed_locations(sha for sha, _ in unique)
     health = backend_health(force=True)
     readable = []
     unavailable = []
@@ -780,44 +829,90 @@ def check_image_hash_batch(items, max_workers=12):
     if not readable:
         raise RuntimeError("no readable B2 backend is available for batch verification")
     # Reuse one boto3 client per backend across all worker threads in this batch.
-    backend_clients = {backend: _backend_client(backend) for backend in readable}
+    backend_clients = {backend: _backend_client(backend) for backend in readable
+                       if not _audit_cap_blocked(backend)}
     # A capped B2 account cannot confirm image absence. Stop further HEADs
     # to that backend for this batch instead of burning 500 more Class-B calls.
-    # Already in-flight worker requests may still finish; no global cache added.
+    # Already in-flight worker requests may still finish; cooldown spans later batches.
     cap_blocked = set()
     cap_lock = threading.Lock()
 
     def inspect(item):
         errors = []
-        for backend in readable:
+        visited = set()
+        identity = (item["sha256"], item["content_type"])
+        registered = indexed.get(identity, set())
+        exact = sorted((b, k) for b, k in registered if b and k)
+        if (None, None) in registered:
+            errors.append("invalid registered B2 location; existence unknown")
+
+        def probe(backend, object_key):
+            pair = (backend, object_key)
+            if pair in visited:
+                return None
+            visited.add(pair)
             with cap_lock:
                 blocked = backend in cap_blocked
-            if blocked:
-                errors.append(f"{backend}: Class B cap exceeded; existence unknown")
-                continue
+            if blocked or _audit_cap_blocked(backend):
+                errors.append(f"{backend}: Class B cap exceeded; existence unknown (cooldown)")
+                return None
+            if backend not in backend_clients:
+                errors.append(f"{backend}: B2 unavailable; existence unknown")
+                return None
             try:
                 with activity_context("deep_audit"):
-                    info = _head_backend_object(backend, item["object_key"], client_cfg=backend_clients[backend])
+                    return _head_backend_object(backend, object_key, client_cfg=backend_clients[backend])
             except Exception as exc:
                 if _is_class_b_cap_exceeded(exc):
                     with cap_lock:
                         cap_blocked.add(backend)
+                    _audit_mark_cap(backend)
                     errors.append(f"{backend}: Class B cap exceeded; existence unknown")
                 else:
                     errors.append(f"{backend}: {type(exc).__name__}: {exc}")
-                continue
+                return None
+
+        def positive(backend, info):
+            return {"ok": True, "result": {
+                "exists": True, "sha256": item["sha256"], "content_type": item["content_type"],
+                "file_size": int(info.get("ContentLength") or 0), "storage_backend": backend,
+            }}
+
+        # Hash-level verification contract remains unchanged. A healthy
+        # indexed location takes one HEAD and does not scan the other bucket.
+        for backend, object_key in exact:
+            info = probe(backend, object_key)
             if info is not None:
-                return {"ok": True, "result": {
-                    "exists": True, "sha256": item["sha256"],
-                    "content_type": item["content_type"],
-                    "file_size": int(info.get("ContentLength") or 0),
-                    "storage_backend": backend,
-                }}
+                return positive(backend, info)
+
+        # An unreadable registered pointer is not missing. Do not burn the
+        # alternate backend's allowance on this item's uncertain state.
+        if registered and errors:
+            return {"ok": False, "error": errors[0][:300]}
+
+        # Definitively missing pointer or legacy hash without an index:
+        # keep discovery, but a copy at a wrong location cannot validate
+        # the registered pointer.
+        fallback = []
+        for backend, object_key in exact:
+            for other in readable:
+                if other != backend:
+                    fallback.append((other, object_key))
+        fallback.extend((backend, item["object_key"]) for backend in readable)
+        for backend, object_key in fallback:
+            info = probe(backend, object_key)
+            if info is not None:
+                if exact:
+                    return {"ok": False, "error":
+                            "registered B2 pointer missing; another copy exists; index repair required"}
+                return positive(backend, info)
+
         if unavailable or errors:
-            return {"ok": False, "error": (errors or ["a configured B2 backend is unavailable; absence cannot be confirmed"])[0][:300]}
+            return {"ok": False, "error": (errors or
+                    ["a configured B2 backend is unavailable; absence cannot be confirmed"])[0][:300]}
         return {"ok": True, "result": {
-            "exists": False, "sha256": item["sha256"],
-            "content_type": item["content_type"], "file_size": None,
+            "exists": False, "sha256": item["sha256"], "content_type": item["content_type"],
+            "file_size": None,
         }}
 
     rows = list(unique.values())

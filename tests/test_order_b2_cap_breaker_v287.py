@@ -87,6 +87,9 @@ class BatchCircuitBreakerTests(unittest.TestCase):
                 "primary": {"status": "ok"}, "secondary": {"status": "ok"}},
             "_backend_client": lambda backend: (object(), {"bucket_name": "private"}),
             "_head_backend_object": head,
+            "_audit_indexed_locations": lambda hashes: {},
+            "_audit_cap_blocked": lambda backend: False,
+            "_audit_mark_cap": lambda backend: None,
         }
         scope["_is_class_b_cap_exceeded"] = cap_checker()
         fn = _function(ASSET, "check_image_hash_batch", scope)
