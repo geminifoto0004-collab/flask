@@ -6,7 +6,7 @@ returns only health/status metadata; no credential, bucket name or signed URL is
 """
 from __future__ import annotations
 
-from flask import jsonify
+from flask import jsonify, request
 
 from blueprints.b2_test_bp import b2_test_bp, _order_cloud_auth_source
 from services.order_cloud_multi_b2 import PRIMARY, SECONDARY
@@ -34,8 +34,17 @@ def order_cloud_backend_health():
     if auth_error:
         return auth_error
 
-    primary = probe_backend_class_b(PRIMARY, force=False)
-    if primary.get('class_b_ok'):
+    # A one-click repair sync can request both configured backends. This runs at
+    # most one Class-B HEAD per bucket and never lists or scans objects.
+    probe_both = str(request.args.get('all') or '').strip() == '1'
+    force = probe_both
+    primary = probe_backend_class_b(PRIMARY, force=force)
+    if probe_both:
+        secondary = probe_backend_class_b(SECONDARY, force=force)
+        selected = PRIMARY if primary.get('class_b_ok') else (
+            SECONDARY if secondary.get('class_b_ok') else None)
+        ok = bool(selected)
+    elif primary.get('class_b_ok'):
         selected = PRIMARY
         secondary = {'backend': SECONDARY, 'configured': None, 'class_b_ok': None, 'status': 'not_checked'}
         ok = True

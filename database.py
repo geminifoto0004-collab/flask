@@ -228,8 +228,20 @@ def _select_mysql_connection():
             errors.append((target, RuntimeError('quota_cooldown: target temporarily unavailable')))
             continue
         if target != preferred and not integrity.can_promote(target, 'cloud'):
-            errors.append((target, RuntimeError('standby_not_verified: backup consistency is unconfirmed')))
-            continue
+            # A strict parity proof requires both TiDBs online and therefore cannot
+            # authorize recovery when the preferred free-tier target is quota-blocked.
+            # Permit only this availability path after the preferred target has just
+            # failed a real connection/quota probe in this selection attempt. The
+            # alternate target still has to pass SELECT 1 below; normal promotion
+            # without a known failed preferred target remains fail-closed.
+            if not integrity.target_blocked(preferred):
+                errors.append((target, RuntimeError('standby_not_verified: backup consistency is unconfirmed')))
+                continue
+            print(
+                f'[WARN] TiDB failover {preferred}->{target}: preferred target is '
+                'unavailable; serving the reachable alternate while sync recovers it',
+                flush=True,
+            )
         connection = None
         try:
             connection = AdaptedConnection(_raw_mysql_connection_for_target(target, pooled=True))

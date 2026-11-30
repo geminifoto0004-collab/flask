@@ -661,3 +661,88 @@ def order_cloud_sync_orders_fast_finish():
         print("[ORDER Fast Restore] finalization failure: " + type(exc).__name__ + ": " + str(exc), flush=True)
         return jsonify({"ok": False, "error": str(exc)}), 500
 
+
+
+@b2_test_bp.route("/api/order-cloud/sync/orders-index", methods=["POST"])
+def order_cloud_sync_orders_index():
+    """Bounded read-only index pinned to one TiDB throughout pagination."""
+    _source_site, auth_error = _order_cloud_auth_source()
+    if auth_error:
+        return auth_error
+    try:
+        from database import get_cursor, get_db_connection, get_db_connection_for_target, get_row_dict
+        body = request.get_json(silent=True) or {}
+        keys = body.get("customer_keys")
+        if not isinstance(keys, list) or not 1 <= len(keys) <= 200:
+            raise ValueError("customer_keys must contain 1..200 values")
+        keys = list(dict.fromkeys(str(key or "").strip() for key in keys))
+        if any(not key or len(key) > 191 for key in keys):
+            raise ValueError("invalid customer_key")
+        entity = str(body.get("entity") or "").lower()
+        if entity not in ("orders", "assets"):
+            raise ValueError("entity must be orders or assets")
+        limit = int(body.get("limit") or 2000)
+        if not 1 <= limit <= 2000:
+            raise ValueError("limit must be 1..2000")
+        target = str(body.get("target") or "").upper()
+        if target and target not in ("TIDB1", "TIDB2"):
+            raise ValueError("invalid TiDB target")
+        cursor = body.get("cursor")
+        if cursor is not None and (not isinstance(cursor, dict) or cursor.get("entity") != entity
+                                  or cursor.get("customer_key") not in keys
+                                  or not cursor.get("row_key")):
+            raise ValueError("invalid index cursor")
+        conn = get_db_connection_for_target(target) if target else get_db_connection()
+        try:
+            actual = target or str(getattr(conn, "active_target", "") or "").upper()
+            if actual not in ("TIDB1", "TIDB2"):
+                raise RuntimeError("TiDB target unavailable")
+            cur = get_cursor(conn)
+            row_key = "order_number" if entity == "orders" else "asset_key"
+            table = "cloud_orders" if entity == "orders" else "cloud_assets"
+            marks = ",".join("?" for _ in keys)
+            params = list(keys)
+            where = ""
+            if cursor:
+                where = f" AND (customer_key>? OR (customer_key=? AND {row_key}>?))"
+                params += [cursor["customer_key"], cursor["customer_key"], cursor["row_key"]]
+            params.append(limit + 1)
+            cur.execute(f"SELECT * FROM {table} WHERE customer_key IN ({marks}){where} "
+                        f"ORDER BY customer_key,{row_key} LIMIT ?", tuple(params))
+            rows = [get_row_dict(row, cur) or {} for row in cur.fetchall()]
+            more = len(rows) > limit
+            rows = rows[:limit]
+            items = []
+            for row in rows:
+                if entity == "orders":
+                    fp = str(row.get("sync_fingerprint") or "").lower()
+                    if len(fp) != 64:
+                        fp = "0" * 64  # Force one safe upsert of legacy rows.
+                    items.append({"order_number": row["order_number"], "customer_key": row["customer_key"],
+                                  "fp": fp, "status": str(row.get("order_status") or ""),
+                                  "active": bool(row.get("active", True)), "customer_visible": True})
+                else:
+                    object_key = str(row.get("object_key") or "")
+                    items.append({"asset_key": row["asset_key"], "customer_key": row["customer_key"],
+                                  "order_number": row["order_number"], "workflow_key": row.get("workflow_key"),
+                                  "asset_type": row.get("asset_type") or "IMAGE",
+                                  "sha256": row["sha256"], "object_key": object_key,
+                                  "storage_backend": row.get("storage_backend") or "b2_primary",
+                                  "content_type": row.get("content_type"), "file_size": row.get("file_size") or 0,
+                                  "thumb_object_key": row.get("thumb_object_key"),
+                                  "thumb_sha256": row.get("thumb_sha256"),
+                                  "thumb_file_size": row.get("thumb_file_size"),
+                                  "active": bool(row.get("active", True)),
+                                  "customer_visible": bool(row.get("customer_visible", True)),
+                                  "public_visible": True, "b2_registered": bool(object_key)})
+            next_cursor = ({"entity": entity, "customer_key": rows[-1]["customer_key"],
+                            "row_key": rows[-1][row_key]} if more and rows else None)
+            return jsonify({"ok": True, "result": {"target": actual, "entity": entity,
+                                                     "items": items, "next_cursor": next_cursor}})
+        finally:
+            conn.close()
+    except (ValueError, TypeError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        print(f"[ORDER index] {type(exc).__name__}: {exc}", flush=True)
+        return jsonify({"ok": False, "error": "ORDER TiDB index unavailable"}), 503

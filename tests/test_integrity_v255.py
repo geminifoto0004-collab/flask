@@ -138,9 +138,25 @@ def test_preflight_fallback_requires_verified_backup():
         'tidb_target_candidates':lambda *a,**k:['TIDB1','TIDB2'],'tidb_target_configured':lambda x:True,
         'AdaptedConnection':lambda x:x,'_raw_mysql_connection_for_target':raw}
     fn=function(REMOTE/'database.py','_select_mysql_connection',ns)
-    with pytest.raises(RuntimeError,match='standby_not_verified'):fn()
-    evidence.publish(verified(),evidence.generation())
+    # The preferred target was actually quota-probed and quarantined above.
+    # The reachable alternate may now serve so the subsequent one-click sync can
+    # repair it, even though two-target parity cannot be proven while one is down.
     assert fn()[1]=='TIDB2' and calls==['SELECT 1']
+
+
+def test_unverified_standby_still_blocked_without_failed_preferred_target():
+    ns={'tidb_preferred_target':lambda:'TIDB1','get_cloud_mirror_source_hint':lambda:None,
+        'tidb_failover_enabled':lambda:True,'tidb_selected_target':lambda:'AUTO',
+        'tidb_target_candidates':lambda *a,**k:['TIDB1','TIDB2'],'tidb_target_configured':lambda x:True,
+        'AdaptedConnection':lambda x:x,
+        '_raw_mysql_connection_for_target':lambda target,**kwargs: (
+            (_ for _ in ()).throw(ValueError('query validation failed'))
+            if target=='TIDB1' else types.SimpleNamespace(
+                cursor=lambda: types.SimpleNamespace(execute=lambda sql:None,fetchone=lambda:(1,)),
+                rollback=lambda:None,close=lambda:None))}
+    fn=function(REMOTE/'database.py','_select_mysql_connection',ns)
+    with pytest.raises(RuntimeError,match='standby_not_verified'):
+        fn()
 
 
 def test_failed_write_is_not_replayed():
