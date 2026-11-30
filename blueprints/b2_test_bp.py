@@ -717,7 +717,7 @@ def order_cloud_sync_orders_index():
                 if entity == "orders":
                     fp = str(row.get("sync_fingerprint") or "").lower()
                     if len(fp) != 64:
-                        raise RuntimeError("cloud order fingerprint is missing")
+                        fp = "0" * 64  # Force one safe upsert of legacy rows.
                     items.append({"order_number": row["order_number"], "customer_key": row["customer_key"],
                                   "fp": fp, "status": str(row.get("order_status") or ""),
                                   "active": bool(row.get("active", True)), "customer_visible": True})
