@@ -23,7 +23,7 @@ from blueprints.b2_test_bp import (
     _ensure_order_cloud_tables,
     _order_cloud_auth_source,
 )
-from database import get_cursor, get_db_connection, get_row_dict
+from database import get_cursor, get_db_connection, get_db_connection_for_target, get_row_dict
 from services import order_cloud_asset_service as asset_service
 from services.order_b2_metrics import instrument_client
 from services.order_cloud_asset_service import (
@@ -533,6 +533,15 @@ def _validate_register_item(payload, *, conn=None, owner_cache=None):
             thumb_content_type, thumb_file_size)
 
 
+
+def _sync_connection(payload):
+    target = str((payload or {}).get('target') or '').strip().upper()
+    if not target:
+        return get_db_connection()
+    if target not in {'TIDB1', 'TIDB2'}:
+        raise ValueError('invalid TiDB target')
+    return get_db_connection_for_target(target)
+
 @b2_test_bp.route('/api/order-cloud/assets/direct-presign', methods=['POST'])
 def order_cloud_asset_direct_presign():
     _source_site, auth_error = _order_cloud_auth_source()
@@ -541,8 +550,12 @@ def order_cloud_asset_direct_presign():
     try:
         _ensure_order_cloud_tables()
         payload = request.get_json(silent=True) or {}
-        result = _direct_presign_result(payload, expires_seconds=1800)
-        return jsonify({'ok': True, 'result': result})
+        conn = _sync_connection(payload)
+        try:
+            result = _direct_presign_result(payload, conn=conn, expires_seconds=1800)
+            return jsonify({'ok': True, 'result': result})
+        finally:
+            conn.close()
     except ValueError as exc:
         return jsonify({'ok': False, 'error': str(exc)}), 400
     except Exception as exc:
@@ -587,7 +600,7 @@ def order_cloud_asset_direct_presign_batch():
             except Exception as exc:
                 print(f'[ORDER Cloud] presign batch backend probe unavailable: {type(exc).__name__}: {exc}')
                 selected_backend, selection = None, None
-        conn = get_db_connection()
+        conn = _sync_connection(payload)
         owner_cache = {}
         results = []
         repaired_customers = set()
@@ -640,16 +653,21 @@ def order_cloud_asset_direct_register():
     try:
         _ensure_order_cloud_tables()
         payload = request.get_json(silent=True) or {}
-        values = _validate_register_item(payload)
-        (order_number, customer_key, workflow_key, sha256_hex, object_key, content_type,
-         file_size, backend, scoped_object_key, thumb_object_key, thumb_sha256,
-         thumb_content_type, thumb_file_size) = values
-        result = _upsert_registered_asset(
-            order_number, customer_key, workflow_key, sha256_hex, object_key,
-            content_type, file_size, source_site, backend,
-            thumb_object_key=thumb_object_key, thumb_sha256=thumb_sha256,
-            thumb_content_type=thumb_content_type, thumb_file_size=thumb_file_size,
-        )
+        conn = _sync_connection(payload)
+        try:
+            values = _validate_register_item(payload, conn=conn)
+            (order_number, customer_key, workflow_key, sha256_hex, object_key, content_type,
+             file_size, backend, scoped_object_key, thumb_object_key, thumb_sha256,
+             thumb_content_type, thumb_file_size) = values
+            result = _upsert_registered_asset(
+                order_number, customer_key, workflow_key, sha256_hex, object_key,
+                content_type, file_size, source_site, backend,
+                thumb_object_key=thumb_object_key, thumb_sha256=thumb_sha256,
+                thumb_content_type=thumb_content_type, thumb_file_size=thumb_file_size,
+                conn=conn,
+            )
+        finally:
+            conn.close()
         result['upload_mode'] = 'pc_direct_b2_single_image_registered' if object_key == scoped_object_key else 'pc_direct_b2_legacy_registered'
         result['render_received_image_bytes'] = False
         result['b2_head_calls'] = 0
@@ -674,7 +692,7 @@ def order_cloud_asset_direct_register_batch():
         if len(items) > 50:
             raise ValueError('batch register supports at most 50 items')
 
-        conn = get_db_connection()
+        conn = _sync_connection(payload)
         owner_cache = {}
         results = []
         try:
