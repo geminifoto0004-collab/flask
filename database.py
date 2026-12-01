@@ -216,13 +216,21 @@ def get_db_connection_for_target(target, *, pooled=True):
 
 def _select_mysql_connection():
     import tidb_integrity as integrity
-    preferred = get_cloud_mirror_source_hint() or tidb_preferred_target()
+    selected = tidb_selected_target()
+    allow_failover = tidb_failover_enabled() or selected == 'AUTO'
+    # An explicit, non-failover selection is authoritative. A previous
+    # automatic writer hint must never override an operator's pinned target.
+    # With failover enabled retain the writer hint to avoid split-brain
+    # writes after automatic promotion of a standby.
+    preferred = (get_cloud_mirror_source_hint() or tidb_preferred_target()
+                 if allow_failover else tidb_preferred_target())
     errors = []
     for target in tidb_target_candidates(
         preferred,
-        allow_failover=tidb_failover_enabled() or tidb_selected_target() == 'AUTO',
+        allow_failover=allow_failover,
     ):
         if not tidb_target_configured(target):
+            errors.append((target, RuntimeError('not_configured: target credentials incomplete')))
             continue
         if integrity.target_blocked(target):
             errors.append((target, RuntimeError('quota_cooldown: target temporarily unavailable')))
@@ -259,8 +267,24 @@ def _select_mysql_connection():
             errors.append((target, exc))
             continue
     if errors:
-        target, exc = errors[-1]
-        raise RuntimeError(f'No TiDB target is reachable; last target {target}: {exc}') from exc
+        # Never disclose connection URLs, credentials or raw SQL driver
+        # messages to a remote caller. Distinguish skipped targets from
+        # connection failures and preserve machine-readable quota markers.
+        def describe(error):
+            message = str(error)
+            for marker in ('quota_cooldown', 'standby_not_verified', 'not_configured'):
+                if message.startswith(marker + ':'):
+                    return marker
+            if integrity.quota_error(error):
+                return 'quota_exceeded'
+            args = getattr(error, 'args', ())
+            code = args[0] if args and isinstance(args[0], int) else None
+            return type(error).__name__ + (f'({code})' if code is not None else '')
+        details = '; '.join(f'{name}: {describe(error)}' for name, error in errors)
+        raise RuntimeError(
+            f'No TiDB target is reachable; selected={selected}; '
+            f'preferred={preferred}; failover={int(allow_failover)}; candidates: {details}'
+        ) from errors[-1][1]
     raise RuntimeError('No TiDB target is configured')
 
 
