@@ -327,8 +327,7 @@ def _queue_customer_asset_recovery(customer_key):
             _B2_RECOVERY_QUEUE.put(customer_key)
 
 
-def _list_customer_assets(customer_key):
-    _safe_recover_customer_assets(customer_key)
+
     conn = get_db_connection(); cur = get_cursor(conn)
     try:
         cur.execute(
@@ -345,8 +344,7 @@ def _list_customer_assets(customer_key):
         conn.close()
 
 
-def _get_asset(asset_key):
-    asset_key = str(asset_key or "").strip().lower()
+
     if not re.fullmatch(r"[0-9a-f]{64}", asset_key):
         return None
     conn = get_db_connection(); cur = get_cursor(conn)
@@ -365,12 +363,9 @@ def _get_asset(asset_key):
         conn.close()
 
 
-_asset_service.list_customer_assets = _list_customer_assets
-_asset_service.get_asset = _get_asset
 
 
-def _load_build_rows(customer_key):
-    """Rebuilt persisted snapshots carry the same thumb metadata as TiDB."""
+
     _queue_customer_asset_recovery(customer_key)
     conn = get_db_connection(); cur = get_cursor(conn)
     try:
@@ -403,9 +398,6 @@ def _load_build_rows(customer_key):
         return order_rows, [get_row_dict(row, cur) for row in cur.fetchall()]
     finally:
         conn.close()
-
-
-_snapshot._load_build_rows = _load_build_rows
 
 
 def _asset_from_bundle(bundle, asset_key):
