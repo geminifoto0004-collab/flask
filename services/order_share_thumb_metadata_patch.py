@@ -327,83 +327,6 @@ def _queue_customer_asset_recovery(customer_key):
             _B2_RECOVERY_QUEUE.put(customer_key)
 
 
-def _asset_from_bundle(bundle, asset_key):
-    """Use memory only when the snapshot proves thumb metadata was loaded."""
-    asset_key = str(asset_key or "").strip().lower()
-    space = (bundle or {}).get("space") or {}
-    for order in space.get("orders") or []:
-        if not isinstance(order, dict):
-            continue
-        for item in order.get("assets") or []:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("asset_key") or "").strip().lower() != asset_key:
-                continue
-            if not item.get("object_key") or "thumb_object_key" not in item:
-                return None
-            return {
-                "asset_key": item.get("asset_key"),
-                "order_number": item.get("order_number") or order.get("order_number"),
-                "workflow_key": item.get("workflow_key"),
-                "asset_type": item.get("asset_type"),
-                "asset_kind": item.get("asset_kind"),
-                "sha256": item.get("sha256"),
-                "object_key": item.get("object_key"),
-                "content_type": item.get("content_type"),
-                "file_size": item.get("file_size"),
-                "storage_backend": item.get("storage_backend"),
-                "thumb_object_key": item.get("thumb_object_key"),
-                "thumb_sha256": item.get("thumb_sha256"),
-                "thumb_content_type": item.get("thumb_content_type"),
-                "thumb_file_size": item.get("thumb_file_size"),
-            }
-    return None
-
-
-def _authorized_asset_from_tidb(token, asset_key):
-    token_hash = share_token_hash(token)
-    conn = get_db_connection(); cur = get_cursor(conn)
-    try:
-        cur.execute(
-            """SELECT s.status AS share_status, s.expires_at AS share_expires_at,
-                      s.show_images AS share_show_images,
-                      s.show_workflow_images AS share_show_workflow_images,
-                      s.show_pdf_pages AS share_show_pdf_pages,
-                      a.asset_key, a.order_number, a.workflow_key, a.sha256,
-                      a.asset_type, a.object_key, a.content_type, a.file_size, a.storage_backend,
-                      a.thumb_object_key, a.thumb_sha256, a.thumb_content_type, a.thumb_file_size
-               FROM cloud_share_tokens s
-               INNER JOIN cloud_assets a ON a.asset_key=? AND a.active=TRUE AND a.customer_visible=TRUE
-               INNER JOIN cloud_orders o ON o.order_number=a.order_number
-                                         AND o.customer_key=s.customer_key AND o.active=TRUE
-               WHERE s.token_hash=? LIMIT 1""",
-            (asset_key, token_hash),
-        )
-        row = cur.fetchone(); data = get_row_dict(row, cur) if row else None
-        if not data:
-            return None, Response("Archivo no encontrado.", 404, mimetype="text/plain")
-        if str(data.get("share_status") or "") != "active":
-            return None, Response("Este enlace ya no está disponible.", 410, mimetype="text/plain")
-        expiry = _media._parse_expiry(data.get("share_expires_at"))
-        if expiry and datetime.utcnow() >= expiry:
-            return None, Response("Este enlace ha expirado.", 410, mimetype="text/plain")
-        asset = {key: data.get(key) for key in (
-            "asset_key", "order_number", "workflow_key", "asset_type", "sha256",
-            "object_key", "content_type", "file_size", "storage_backend",
-            "thumb_object_key", "thumb_sha256", "thumb_content_type", "thumb_file_size",
-        )}
-        settings = {
-            "show_images": data.get("share_show_images"),
-            "show_workflow_images": data.get("share_show_workflow_images"),
-            "show_pdf_pages": data.get("share_show_pdf_pages"),
-        }
-        if not asset_allowed(asset, settings) or not asset.get("object_key"):
-            return None, Response("Archivo no encontrado.", 404, mimetype="text/plain")
-        return asset, None
-    finally:
-        conn.close()
-
-
 _ORIGINAL_SIGNED_GET = _media._signed_get
 
 
@@ -468,8 +391,6 @@ def _legacy_thumb_redirect(asset):
     return resp
 
 
-_media._asset_from_bundle = _asset_from_bundle
-_media._authorized_asset_from_tidb = _authorized_asset_from_tidb
 _media._signed_thumb_get = signed_thumb_get
 _media._signed_get = _signed_get_router
 _fast._thumb_redirect = _legacy_thumb_redirect
