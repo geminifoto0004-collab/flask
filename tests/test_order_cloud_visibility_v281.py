@@ -8,7 +8,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = (ROOT / "services/order_cloud_asset_service.py").read_text(encoding="utf-8")
 BLUEPRINT = (ROOT / "blueprints/b2_test_bp.py").read_text(encoding="utf-8")
-THUMBS = (ROOT / "services/order_share_thumb_metadata_patch.py").read_text(encoding="utf-8")
+PAGE = (ROOT / "services/order_public_share_multi_b2_page.py").read_text(encoding="utf-8")
+PUBLIC = (ROOT / "services/order_public_share_fast.py").read_text(encoding="utf-8")
+MEDIA = (ROOT / "services/order_cloud_multi_b2_public.py").read_text(encoding="utf-8")
+POLICY = (ROOT / "services/order_share_image_policy.py").read_text(encoding="utf-8")
 SNAPSHOT = (ROOT / "services/order_customer_share_snapshot.py").read_text(encoding="utf-8")
 
 
@@ -131,10 +134,12 @@ class V281VisibilityTests(unittest.TestCase):
 
     def test_public_paths_respect_per_asset_visibility(self):
         self.assertIn('FROM cloud_assets WHERE asset_key=? AND active=TRUE AND customer_visible=TRUE', SERVICE)
-        self.assertIn('FROM cloud_assets WHERE asset_key=? AND active=TRUE AND customer_visible=TRUE', THUMBS)
-        self.assertIn('a.active=TRUE AND a.customer_visible=TRUE', THUMBS)
         self.assertIn('a.active=TRUE AND a.customer_visible=TRUE', SNAPSHOT)
-        self.assertIn('a.asset_key=? AND a.active=TRUE AND a.customer_visible=TRUE', THUMBS)
+        self.assertIn('a.active=TRUE AND a.customer_visible=TRUE', PAGE)
+        self.assertIn('filter_assets_in_space(space, share)', PUBLIC)
+        self.assertIn("_visible_asset(bundle, share, asset_key)", PUBLIC)
+        self.assertIn("_asset_for_share(token, asset_key)", MEDIA)
+        self.assertIn("asset.get('customer_visible')", POLICY)
 
     def test_local_and_render_share_canonical_timeline_digest(self):
         # Same independently pinned test vector in COMPANY V283 and HOME V282.
