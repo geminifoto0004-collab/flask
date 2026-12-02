@@ -135,7 +135,7 @@ def _decode_snapshot(raw):
 
 
 def _load_build_rows(customer_key):
-    """Background/update path only: two indexed reads to build one persisted bundle."""
+    """Rebuilt persisted snapshots carry the same thumb metadata as TiDB."""
     conn = get_db_connection()
     cur = get_cursor(conn)
     try:
