@@ -49,6 +49,11 @@ def _finish_order_request_timing(response):
     started = getattr(g, '_order_request_started', None)
     if started is not None:
         response.headers['X-Order-Request-MS'] = f'{(time.perf_counter() - started) * 1000:.1f}'
+    # Registered before the blueprints: Flask runs this app hook after their
+    # response hooks. Conditional proof therefore covers the emitted HTML.
+    if request.headers.get('X-Order-Audit-Version') == '1':
+        from services.order_share_html_evidence import apply_html_audit_evidence
+        return apply_html_audit_evidence(request, response)
     return response
 
 # 註冊 Blueprint
