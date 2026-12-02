@@ -1004,7 +1004,8 @@ def upload_image(order_number, workflow_key, data, content_type, source_site=Non
 
 
 def list_customer_assets(customer_key):
-    conn = get_db_connection()
+    from services.order_share_thumb_metadata_patch import _safe_recover_customer_assets
+    _safe_recover_customer_assets(customer_key)
     cur = get_cursor(conn)
     try:
         cur.execute(
