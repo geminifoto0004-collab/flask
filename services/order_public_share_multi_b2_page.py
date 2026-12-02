@@ -311,7 +311,7 @@ def _single_roundtrip_rows(token):
                                 AND o.customer_key=s.customer_key
                                 AND o.active=TRUE
                                 AND UPPER(COALESCE(NULLIF(TRIM(o.order_status),''),'ACTIVE'))='ACTIVE'
-        WHERE s.token_hash=? AND a.active=TRUE
+        WHERE s.token_hash=? AND a.active=TRUE AND a.customer_visible=TRUE
     """
 
     conn = get_db_connection()
@@ -543,6 +543,8 @@ def _order_public_share_multi_b2_page():
             share, bundle, error = _load_page_data(token)
             if error:
                 return error
+            from services.order_public_share_fast import _filter_space
+            _filter_space(bundle.get('space') or {}, share)
             assets = []
             for order in (bundle.get('space') or {}).get('orders') or []:
                 assets.extend(order.get('assets') or [])
