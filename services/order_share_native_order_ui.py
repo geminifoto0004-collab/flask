@@ -430,7 +430,6 @@ def _native_skeleton(app, share, bundle):
     # snapshot refresh can replace the persisted HTML (instead of retaining
     # a pre-upload wall that says "Sin imagen").
     with app.test_request_context(f"/share/{_render._TOKEN_PLACEHOLDER}", method="GET"):
-        _fast._filter_space(space, share)
         return _render_native(
             app, "guest_customer.html",
             _customer_context(space, share, _render._TOKEN_PLACEHOLDER),
