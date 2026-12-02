@@ -67,9 +67,6 @@ def _reset_snapshot_coordination_after_fork():
             for attribute in attributes:
                 if hasattr(module, attribute):
                     setattr(module, attribute, threading.RLock())
-    render = sys.modules.get('services.order_share_render_cache')
-    if render is not None:
-        render._REFRESHING = set()
     recovery = sys.modules.get('services.order_share_thumb_metadata_patch')
     if recovery is not None:
         recovery._B2_RECOVERY_PENDING = set()
@@ -79,7 +76,6 @@ def _reset_snapshot_coordination_after_fork():
 if hasattr(os, 'register_at_fork'):
     os.register_at_fork(after_in_child=_reset_snapshot_coordination_after_fork)
 
-_ORIGINAL_LOAD_PAGE_DATA = _page._load_page_data
 _ORIGINAL_SYNC_ORDER = _cloud_service.sync_order
 _ORIGINAL_CREATE_LIVE_SHARE = _cloud_service.create_live_share
 
@@ -424,8 +420,8 @@ def _snapshot_load_page_data(token):
         finally:
             conn.close()
     except Exception as exc:
-        print(f"[WARN] ORDER share snapshot read fallback: {type(exc).__name__}: {exc}")
-        return _ORIGINAL_LOAD_PAGE_DATA(token)
+        print(f"[WARN] ORDER share snapshot read unavailable: {type(exc).__name__}: {exc}")
+        return None, None, _page.Response("Servicio temporalmente no disponible.", 503, mimetype="text/plain")
 
     share, error = _page._validate_share(data)
     if error:
@@ -434,7 +430,9 @@ def _snapshot_load_page_data(token):
     customer_key = str((share or {}).get("customer_key") or "").strip()
     bundle = _decode_snapshot((data or {}).get("snapshot_payload"))
     if not bundle:
-        share, bundle, error = _ORIGINAL_LOAD_PAGE_DATA(token)
+        # A confirmed missing snapshot must read source rows, not reuse a prior
+        # worker cache after the last order has been removed.
+        share, bundle, error = _page._bundle_from_rows(_page._single_roundtrip_rows(token))
         if error:
             return share, bundle, error
         if bundle:
