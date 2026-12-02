@@ -22,13 +22,7 @@ from services import order_public_share_fast as _fast
 from services import order_public_share_multi_b2_page as _page
 
 _LOCK = threading.RLock()
-_SETTINGS = {}
-_TTL = 60.0
 _ORIG_ENSURE = _fast._ensure_share_columns
-_ORIG_LOAD = _page._load_page_data
-_ORIG_RESOLVE = _fast._resolve_share
-_ORIG_FILTER = _fast._filter_space
-_ORIG_ASSET = _fast._asset_for_share
 
 
 _SCHEMA_READY = False
@@ -82,8 +76,6 @@ def _flags(payload):
 
 
 def _drop_caches(token, token_hash):
-    with _LOCK:
-        _SETTINGS.pop(token_hash, None)
     try:
         with _fast._cache_lock:
             _fast._share_cache.pop(token, None)
@@ -99,99 +91,6 @@ def _drop_caches(token, token_hash):
             html_cache._TOKEN_HTML.pop(token_hash, None)
     except Exception:
         pass
-
-
-def _settings(token):
-    token = str(token or '').strip()
-    token_hash = share_token_hash(token)
-    now = time.monotonic()
-    with _LOCK:
-        cached = _SETTINGS.get(token_hash)
-        if cached and cached[0] > now:
-            return dict(cached[1])
-    _ensure_columns()
-    conn = get_db_connection(); cur = get_cursor(conn)
-    try:
-        cur.execute(
-            """SELECT history_scope, status_filter_mode, show_pdf_pages,
-                      allow_report_pdf_download, show_images, include_cancelled
-               FROM cloud_share_tokens WHERE token_hash=? LIMIT 1""",
-            (token_hash,),
-        )
-        row = cur.fetchone(); data = get_row_dict(row, cur) if row else {}
-    finally:
-        conn.close()
-    result = {
-        'history_scope': _scope(data.get('history_scope')),
-        'status_filter_mode': _mode(data.get('status_filter_mode')),
-        'show_pdf_pages': True if data.get('show_pdf_pages') is None else bool(data.get('show_pdf_pages')),
-        'allow_report_pdf_download': bool(data.get('allow_report_pdf_download')),
-        'show_images': True if data.get('show_images') is None else bool(data.get('show_images')),
-        'include_cancelled': False,
-    }
-    with _LOCK:
-        _SETTINGS[token_hash] = (now + _TTL, dict(result))
-    return result
-
-
-def _strip_images(bundle):
-    value = copy.deepcopy(bundle)
-    for order in (((value or {}).get('space') or {}).get('orders') or []):
-        if isinstance(order, dict):
-            order['assets'] = []
-    return value
-
-
-def _load_with_settings(token):
-    share, bundle, error = _ORIG_LOAD(token)
-    if error or not share:
-        return share, bundle, error
-    try:
-        share = dict(share); share.update(_settings(token))
-        if share.get('show_images') is False and bundle:
-            bundle = _strip_images(bundle)
-    except Exception as exc:
-        print(f'[WARN] ORDER mutable share settings fallback: {type(exc).__name__}: {exc}')
-    return share, bundle, error
-
-
-def _resolve_with_settings(token):
-    share, state = _ORIG_RESOLVE(token)
-    if share:
-        try:
-            share = dict(share); share.update(_settings(token))
-        except Exception:
-            pass
-    return share, state
-
-
-def _filter_with_settings(space, share):
-    result = _ORIG_FILTER(space, share)
-    target = result if isinstance(result, dict) else space
-    if (share or {}).get('show_images') is False:
-        for order in ((target or {}).get('orders') or []):
-            if isinstance(order, dict):
-                order['assets'] = []
-    elif (share or {}).get('show_pdf_pages') is False:
-        for order in ((target or {}).get('orders') or []):
-            if isinstance(order, dict):
-                order['assets'] = [a for a in (order.get('assets') or []) if str((a or {}).get('asset_kind') or '').upper() != 'PDF_PAGE']
-    return result
-
-
-def _asset_with_settings(token, asset_key):
-    share, asset, error = _ORIG_ASSET(token, asset_key)
-    if error or not share:
-        return share, asset, error
-    try:
-        share = dict(share); share.update(_settings(token))
-        if share.get('show_images') is False:
-            return share, None, (Response('Not found', 404, mimetype='text/plain'))
-        if share.get('show_pdf_pages') is False and str((asset or {}).get('asset_kind') or '').upper() == 'PDF_PAGE':
-            return share, None, (Response('Not found', 404, mimetype='text/plain'))
-    except Exception:
-        pass
-    return share, asset, error
 
 
 def _create_scoped_share():
@@ -266,10 +165,6 @@ def _update_share_settings():
 _fast._ensure_share_columns = _ensure_columns
 _fast._create_scoped_share = _create_scoped_share
 _fast._update_share_settings = _update_share_settings
-_fast._resolve_share = _resolve_with_settings
-_fast._filter_space = _filter_with_settings
-_fast._asset_for_share = _asset_with_settings
-_page._load_page_data = _load_with_settings
 
 
 _LIVE_PATCH_JS = r"""
