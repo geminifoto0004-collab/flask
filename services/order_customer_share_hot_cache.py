@@ -31,7 +31,6 @@ _HASH_TTL = 86400.0
 _SPACE_TTL = 86400.0
 _HASH_TOKEN_CACHE = {}
 _ORIGINAL_LOAD_PAGE_DATA = _page._load_page_data
-_ORIGINAL_REBUILD_SNAPSHOT = _snapshot.rebuild_snapshot
 _ORIGINAL_REVOKE_LIVE_SHARE = getattr(_cloud_service, "revoke_live_share", None)
 _LAST_ACTIVE_HASHES = set()
 _LAST_WARM_ERROR = "not-run"
@@ -71,14 +70,6 @@ def _cache_space(customer_key, bundle):
     hot["cache_state"] = "HIT"
     hot["data_mode"] = "persistent-snapshot-prewarmed"
     _page._cache_put(_page._space_cache, customer_key, hot, _SPACE_TTL)
-
-
-def _rebuild_snapshot_and_rewarm(customer_key):
-    """Rebuild persisted data, then immediately keep the fresh bundle hot."""
-    bundle = _ORIGINAL_REBUILD_SNAPSHOT(customer_key)
-    if bundle:
-        _cache_space(customer_key, bundle)
-    return bundle
 
 
 def _warm_once():
@@ -253,7 +244,6 @@ def _skip_duplicate_first_request_database_init():
 
 def install():
     _page._SPACE_TTL = _SPACE_TTL
-    _snapshot.rebuild_snapshot = _rebuild_snapshot_and_rewarm
     if callable(_ORIGINAL_REVOKE_LIVE_SHARE):
         _cloud_service.revoke_live_share = _revoke_live_share_and_drop_cache
 
