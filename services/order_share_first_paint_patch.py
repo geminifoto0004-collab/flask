@@ -4,9 +4,8 @@ from __future__ import annotations
 import gzip
 import hashlib
 import re
-import time
 
-from flask import g, has_request_context, request
+from flask import request
 
 from blueprints.b2_test_bp import b2_test_bp
 from services import order_share_native_order_ui as _native
