@@ -131,16 +131,16 @@ def _decode_snapshot(raw):
 
 
 def _load_build_rows(customer_key):
-    """Background/update path only: two indexed reads to build one persisted bundle."""
-    conn = get_db_connection()
-    cur = get_cursor(conn)
+    """Rebuilt persisted snapshots carry the same thumb metadata as TiDB."""
+    from services.order_share_thumb_metadata_patch import _queue_customer_asset_recovery
+    _queue_customer_asset_recovery(customer_key)
+    conn = get_db_connection(); cur = get_cursor(conn)
     try:
         cur.execute(
             """SELECT order_number, customer_key AS row_customer_key, customer_name,
                       order_status, order_date, expected_delivery_date, production_type,
                       product_name, product_code, pattern_code, quantity,
-                      source_site AS row_source_site, updated_at AS row_updated_at,
-                      render_payload
+                      source_site AS row_source_site, updated_at AS row_updated_at, render_payload
                FROM cloud_orders
                WHERE customer_key=? AND active=TRUE
                  AND UPPER(COALESCE(NULLIF(TRIM(order_status),''),'ACTIVE'))='ACTIVE'
@@ -148,22 +148,21 @@ def _load_build_rows(customer_key):
             (customer_key,),
         )
         order_rows = [get_row_dict(row, cur) for row in cur.fetchall()]
-
         cur.execute(
             """SELECT a.asset_key, a.customer_key, a.order_number, a.workflow_key, a.asset_type,
                       a.sha256, a.object_key, a.content_type, a.file_size, a.display_name,
-                      a.source_site, a.storage_backend, a.updated_at, a.created_at
+                      a.source_site, a.storage_backend,
+                      a.thumb_object_key, a.thumb_sha256, a.thumb_content_type, a.thumb_file_size,
+                      a.updated_at, a.created_at
                FROM cloud_assets a
                INNER JOIN cloud_orders o ON o.order_number=a.order_number
-                                      AND o.customer_key=a.customer_key
-                                      AND o.active=TRUE
+                                      AND o.customer_key=a.customer_key AND o.active=TRUE
                                       AND UPPER(COALESCE(NULLIF(TRIM(o.order_status),''),'ACTIVE'))='ACTIVE'
                WHERE a.customer_key=? AND a.active=TRUE AND a.customer_visible=TRUE
                ORDER BY a.order_number, a.created_at, a.asset_key""",
             (customer_key,),
         )
-        assets = [get_row_dict(row, cur) for row in cur.fetchall()]
-        return order_rows, assets
+        return order_rows, [get_row_dict(row, cur) for row in cur.fetchall()]
     finally:
         conn.close()
 

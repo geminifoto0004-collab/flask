@@ -1004,19 +1004,20 @@ def upload_image(order_number, workflow_key, data, content_type, source_site=Non
 
 
 def list_customer_assets(customer_key):
-    conn = get_db_connection()
-    cur = get_cursor(conn)
+    from services.order_share_thumb_metadata_patch import _safe_recover_customer_assets
+    _safe_recover_customer_assets(customer_key)
+    conn = get_db_connection(); cur = get_cursor(conn)
     try:
         cur.execute(
             """SELECT asset_key, customer_key, order_number, workflow_key, asset_type,
-                      sha256, storage_backend, content_type, file_size, display_name,
-                      source_site, customer_visible, updated_at
-               FROM cloud_assets
-               WHERE customer_key=? AND active=TRUE AND customer_visible=TRUE
+                      sha256, object_key, storage_backend, content_type, file_size, display_name,
+                      thumb_object_key, thumb_sha256, thumb_content_type, thumb_file_size,
+                      source_site, updated_at
+               FROM cloud_assets WHERE customer_key=? AND active=TRUE AND customer_visible=TRUE
                ORDER BY order_number, created_at, asset_key""",
             (customer_key,),
         )
-        return [_safe_row(row, cur) for row in cur.fetchall()]
+        return [get_row_dict(row, cur) for row in cur.fetchall()]
     finally:
         conn.close()
 
@@ -1040,17 +1041,18 @@ def get_asset(asset_key):
     asset_key = str(asset_key or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", asset_key):
         return None
-    conn = get_db_connection()
-    cur = get_cursor(conn)
+    conn = get_db_connection(); cur = get_cursor(conn)
     try:
         cur.execute(
             """SELECT asset_key, customer_key, order_number, workflow_key, asset_type,
                       sha256, object_key, storage_backend, content_type, file_size,
-                      display_name, source_site, active, customer_visible
+                      thumb_object_key, thumb_sha256, thumb_content_type, thumb_file_size,
+                      display_name, source_site, active
                FROM cloud_assets WHERE asset_key=? AND active=TRUE AND customer_visible=TRUE""",
             (asset_key,),
         )
-        return _safe_row(cur.fetchone(), cur)
+        row = cur.fetchone()
+        return get_row_dict(row, cur) if row else None
     finally:
         conn.close()
 
