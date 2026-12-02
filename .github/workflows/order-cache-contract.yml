@@ -1,0 +1,24 @@
+name: ORDER cache contract checks
+on:
+  pull_request:
+    paths:
+      - 'services/order_*'
+      - 'tests/test_order_snapshot_publication.py'
+      - 'tests/test_order_cache_identity.py'
+      - '.github/workflows/order-cache-contract.yml'
+  push:
+    branches:
+      - refactor/order-snapshot-publication
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q services
+      - run: python -m unittest discover -s tests -p 'test_order_snapshot_publication.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_cache_identity.py' -v
