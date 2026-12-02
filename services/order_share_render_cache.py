@@ -415,7 +415,6 @@ def _render_skeleton(app, share, bundle):
         space = copy.deepcopy((bundle or {}).get("space") or {})
         if not space:
             return None
-        _fast._filter_space(space, share)
         template = app.jinja_env.get_template(_TEMPLATE)
         return template.render(
             space=space,
@@ -442,7 +441,7 @@ def _build_variant(share, bundle=None, persist=True):
         with _LOCK:
             if _HTML.get(key):
                 return True
-        html = _render_skeleton(app, share, bundle)
+        html = _render_skeleton(app, share, {"space": space})
     except Exception as exc:
         print(
             f"[WARN] ORDER share HTML pre-render failed for {customer_key}: "
