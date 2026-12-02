@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 from flask import g, has_request_context
 
 from services import order_cloud_multi_b2_public as _media
-from services import order_customer_share_hot_cache as _hot
 from services import order_share_render_cache as _render
 from services.order_cloud_multi_b2 import PRIMARY, SECONDARY
 
@@ -28,7 +27,6 @@ _PRELOAD_COUNT = 2
 _LOCK = threading.RLock()
 _URL_CACHE = {}
 
-_ORIGINAL_HOT_CACHE_SPACE = _hot._cache_space
 
 
 def _asset_cache_key(asset):
@@ -77,11 +75,6 @@ def _drop_customer(customer_key):
         ]
         for key in stale:
             _URL_CACHE.pop(key, None)
-
-
-def _cache_space_and_clear_urls(customer_key, bundle):
-    _drop_customer(customer_key)
-    return _ORIGINAL_HOT_CACHE_SPACE(customer_key, bundle)
 
 
 def _route_markers(token, asset_key, attr):
@@ -199,7 +192,6 @@ def _warm_b2_clients():
 
 def install():
     _warm_b2_clients()
-    _hot._cache_space = _cache_space_and_clear_urls
     _render._inject_direct_cover_urls = _inject_direct_cover_urls
 
 
