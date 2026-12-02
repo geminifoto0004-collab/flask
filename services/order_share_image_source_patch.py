@@ -41,7 +41,7 @@ except Exception:
 
 _LOCK = threading.RLock()
 _CACHE = {}
-_TTL = 60.0
+_TTL = 10.0
 
 _BASE_LOAD = getattr(_visibility, '_ORIG_LOAD', _page._load_page_data)
 _BASE_RESOLVE = getattr(_visibility, '_ORIG_RESOLVE', _fast._resolve_share)
@@ -163,15 +163,16 @@ def _load_page(token):
         # The snapshot's header intentionally has no per-token visibility.
         # Resolve that policy before filtering cards; a share-token setting must
         # never be silently ignored by the native public HTML renderer.
-        resolved, _state = _fast._resolve_share(token)
-        if resolved:
-            share.update(resolved)
-        else:
-            return share, None, Response('Servicio temporalmente no disponible.', 503, mimetype='text/plain')
+        resolved, state = _fast._resolve_share(token)
+        if state != "active":
+            return share, None, _fast._error_response(state)
+        if not resolved or str(resolved.get("customer_key") or "") != str(share.get("customer_key") or ""):
+            return share, None, Response("Servicio temporalmente no disponible.", 503, mimetype="text/plain")
+        share.update(resolved)
         if bundle:
             bundle = copy.deepcopy(bundle)
             space = bundle.get('space') if isinstance(bundle, dict) and isinstance(bundle.get('space'), dict) else bundle
-            _filter_assets_in_space(space, settings)
+            _filter_assets_in_space(space, share)
     except Exception as exc:
         print(f'[WARN] ORDER image-source settings unavailable: {type(exc).__name__}: {exc}')
         return share, None, Response('Servicio temporalmente no disponible.', 503, mimetype='text/plain')
