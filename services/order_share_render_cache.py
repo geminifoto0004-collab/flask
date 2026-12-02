@@ -42,10 +42,7 @@ _DIRECT_SIGN_SECONDS = 600
 
 _HTML = {}
 _HTML_CUSTOMERS = {}
-_HTML_CHECKED_AT = {}
 _TOKEN_HTML = {}
-_PERSISTED_RECHECK_SECONDS = 3.0
-_REFRESHING = set()
 _LOCK = threading.RLock()
 _TABLE_LOCK = threading.Lock()
 _TABLE_READY = False
@@ -74,7 +71,7 @@ def _share_variant(share):
     )
 
 
-def _variant_key(share):
+def _variant_key(share, space=None):
     if not _TEMPLATE_HASH:
         return ""
     customer_key, history_scope, status_filter_mode, show_pdf_pages, allow_report_pdf_download, show_images, show_workflow_images, include_cancelled = _share_variant(share)
@@ -96,6 +93,12 @@ def _variant_key(share):
         f"{1 if show_pdf_pages else 0}\0{1 if allow_report_pdf_download else 0}\0"
         f"image-sources-v2\0{1 if show_images else 0}\0{1 if show_workflow_images else 0}\0{1 if include_cancelled else 0}"
     )
+    # A policy-only key is used solely to enumerate startup shares. Stored HTML
+    # must additionally identify the exact request-owned visible data and expiry.
+    if space is not None:
+        canonical = json.dumps(space, ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":"), default=str)
+        raw += "\0" + str((share or {}).get("expires_at") or "") + "\0" + canonical
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -160,19 +163,20 @@ def _compute_template_hash(app):
         return ""
 
 
-def _memory_put(share, html):
-    key = _variant_key(share)
+def _memory_put(share, html, *, key):
     if not key or not isinstance(html, str) or not html:
         return ""
     with _LOCK:
         _HTML[key] = html
         _HTML_CUSTOMERS[key] = str((share or {}).get("customer_key") or "").strip()
-        _HTML_CHECKED_AT[key] = time.monotonic()
+        while len(_HTML) > 512:
+            oldest = next(iter(_HTML))
+            _HTML.pop(oldest, None)
+            _HTML_CUSTOMERS.pop(oldest, None)
     return key
 
 
-def _persist(share, html):
-    key = _variant_key(share)
+def _persist(share, html, *, key):
     customer_key, history_scope, _status_filter_mode, _show_pdf_pages, _allow_report_pdf_download, _show_images, _show_workflow_images, include_cancelled = _share_variant(share)
     if not key or not customer_key or not html or not _TEMPLATE_HASH:
         return
@@ -235,13 +239,11 @@ def _load_all_persisted():
             if key and isinstance(html, str) and html:
                 _HTML[key] = html
                 _HTML_CUSTOMERS[key] = str((row or {}).get("customer_key") or "").strip()
-                _HTML_CHECKED_AT[key] = time.monotonic()
                 loaded += 1
     return loaded
 
 
-def _load_one_persisted(share):
-    key = _variant_key(share)
+def _load_one_persisted(share, *, key):
     if not key:
         return None
     try:
@@ -260,10 +262,7 @@ def _load_one_persisted(share):
             conn.close()
         html = (data or {}).get("html")
         if isinstance(html, str) and html:
-            with _LOCK:
-                _HTML[key] = html
-                _HTML_CUSTOMERS[key] = str((share or {}).get("customer_key") or "").strip()
-                _HTML_CHECKED_AT[key] = time.monotonic()
+            _memory_put(share, html, key=key)
             return html
     except Exception as exc:
         print(
@@ -271,44 +270,6 @@ def _load_one_persisted(share):
             f"{type(exc).__name__}: {exc}"
         )
     return None
-
-
-def _queue_persisted_recheck(share):
-    """Refresh one persisted HTML variant without making the visitor wait."""
-    key = _variant_key(share)
-    if not key:
-        return
-    with _LOCK:
-        if key in _REFRESHING:
-            return
-        _REFRESHING.add(key)
-
-    payload = dict(share or {})
-
-    def worker():
-        try:
-            refreshed = _load_one_persisted(payload)
-            # A visibility update deletes old persistent variants. Evict rather
-            # than repeatedly serving the orphaned in-memory HTML forever.
-            with _LOCK:
-                stale_tokens = [th for th, item in _TOKEN_HTML.items()
-                                if item.get("variant_key") == key]
-                for th in stale_tokens:
-                    _TOKEN_HTML.pop(th, None)
-                if not refreshed:
-                    _HTML.pop(key, None)
-                    _HTML_CUSTOMERS.pop(key, None)
-                    _HTML_CHECKED_AT.pop(key, None)
-        finally:
-            with _LOCK:
-                _REFRESHING.discard(key)
-
-    thread = threading.Thread(
-        target=worker,
-        name="order-share-html-recheck",
-        daemon=True,
-    )
-    thread.start()
 
 
 def _hot_shares():
@@ -468,15 +429,19 @@ def _build_variant(share, bundle=None, persist=True):
     customer_key = str((share or {}).get("customer_key") or "").strip()
     if not app or not customer_key or not _TEMPLATE_HASH:
         return False
-    key = _variant_key(share)
-    with _LOCK:
-        if key and _HTML.get(key):
-            return True
     if bundle is None:
         bundle = _bundle_for(customer_key)
     if not bundle:
         return False
     try:
+        space = copy.deepcopy(bundle.get("space") or {})
+        _fast._filter_space(space, share)
+        key = _variant_key(share, space)
+        if not key:
+            return False
+        with _LOCK:
+            if _HTML.get(key):
+                return True
         html = _render_skeleton(app, share, bundle)
     except Exception as exc:
         print(
@@ -486,10 +451,10 @@ def _build_variant(share, bundle=None, persist=True):
         return False
     if not html:
         return False
-    _memory_put(share, html)
+    _memory_put(share, html, key=key)
     if persist:
         try:
-            _persist(share, html)
+            _persist(share, html, key=key)
         except Exception as exc:
             # Memory pre-render is already enough to protect this worker. Persistence
             # is best-effort and will be retried on the next snapshot refresh/deploy.
@@ -507,11 +472,6 @@ def _prebuild_all():
     missing = 0
     for share in shares:
         customer_key = str(share.get("customer_key") or "").strip()
-        key = _variant_key(share)
-        with _LOCK:
-            exists = bool(key and _HTML.get(key))
-        if exists:
-            continue
         if customer_key not in bundles:
             bundles[customer_key] = _bundle_for(customer_key)
         if _build_variant(share, bundle=bundles.get(customer_key)):
@@ -545,7 +505,6 @@ def _drop_customer(customer_key):
         for key in variants:
             _HTML.pop(key, None)
             _HTML_CUSTOMERS.pop(key, None)
-            _HTML_CHECKED_AT.pop(key, None)
 
 
 def invalidate_customer_html_cache(customer_key, *, purge_persisted=False):
@@ -676,64 +635,23 @@ def _cached_render_template(template_name, *args, **kwargs):
     if not token:
         return _ORIGINAL_RENDER_TEMPLATE(template_name, *args, **kwargs)
 
-    token_hash = _token_hash(token)
-    variant_key = _variant_key(share)
-    now = time.monotonic()
+    # The caller has already loaded and filtered its own snapshot. Never reuse
+    # HTML from a different snapshot, even if a late read from another worker
+    # finishes after invalidation. A request with no proven policy cannot cache.
+    key = _variant_key(share, space)
     with _LOCK:
-        stale_html = _HTML.get(variant_key)
-        checked_at = float(_HTML_CHECKED_AT.get(variant_key) or 0.0)
-    html = stale_html if now - checked_at <= _PERSISTED_RECHECK_SECONDS else None
-
-    # Never block a public visitor on TiDB merely to recheck a variant that is
-    # already available in process memory. Serve the known-good HTML immediately and
-    # refresh the persisted copy in a daemon thread. A blocking TiDB read is reserved
-    # for a true cold miss where this worker has no HTML at all.
-    if not html and stale_html:
-        html = stale_html
-        _queue_persisted_recheck(share)
-    elif not html:
-        html = _load_one_persisted(share)
-
+        html = _HTML.get(key) if key else None
+    if not html and key:
+        html = _load_one_persisted(share, key=key)
     if html:
-        with _LOCK:
-            # A visit cannot extend the recheck interval or put old HTML back
-            # into the token cache after a concurrent snapshot refresh.
-            if _HTML.get(variant_key) is html:
-                _TOKEN_HTML[token_hash] = {
-                    "customer_key": str((share or {}).get("customer_key") or "").strip(),
-                    "variant_key": variant_key,
-                    "html": html,
-                    "checked_at": _HTML_CHECKED_AT.get(variant_key, 0.0),
-                }
         rendered = html.replace(_TOKEN_PLACEHOLDER, token)
-
-        # first-paint may deliberately pass an empty request bundle because the HTML
-        # skeleton is already cached. Reuse the hot canonical snapshot only for
-        # read-only cover lookup so the first thumbnail URLs can go Browser -> B2
-        # directly instead of Browser -> Render -> 302 -> B2.
-        cover_space = space
-        if not isinstance(cover_space, dict) or not (cover_space.get("orders") or []):
-            customer_key = str((share or {}).get("customer_key") or "").strip()
-            hot_bundle = _page._cache_get(_page._space_cache, customer_key) if customer_key else None
-            hot_space = (hot_bundle or {}).get("space") if isinstance(hot_bundle, dict) else None
-            if isinstance(hot_space, dict) and hot_space.get("orders"):
-                cover_space = hot_space
-
-        return _inject_direct_cover_urls(rendered, token, cover_space)
-
-    # Correctness fallback only.  It should not be reached when startup pre-render
-    # succeeded, but if it is, immediately seed both memory and persistent cache.
-    rendered = _ORIGINAL_RENDER_TEMPLATE(template_name, *args, **kwargs)
+    else:
+        rendered = _ORIGINAL_RENDER_TEMPLATE(template_name, *args, **kwargs)
+        if key and isinstance(rendered, str) and rendered:
+            _memory_put(share, rendered.replace(token, _TOKEN_PLACEHOLDER), key=key)
+    # GET misses seed memory only. Persisted HTML belongs to the snapshot
+    # publication path, not to visitors rendering a potentially older revision.
     if isinstance(rendered, str) and rendered:
-        skeleton = rendered.replace(token, _TOKEN_PLACEHOLDER)
-        _memory_put(share, skeleton)
-        try:
-            _persist(share, skeleton)
-        except Exception as exc:
-            print(
-                f"[WARN] ORDER share HTML fallback persist skipped: "
-                f"{type(exc).__name__}: {exc}"
-            )
         rendered = _inject_direct_cover_urls(rendered, token, space)
     return rendered
 
