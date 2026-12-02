@@ -23,14 +23,11 @@ from services import order_cloud_service as _cloud_service
 from services import order_customer_share_snapshot as _snapshot
 from services import order_public_share_multi_b2_page as _page
 
-# Render/Gunicorn may preload the app and then fork workers. Daemon refresh threads
-# started before fork are not reliable in the child process. Keep the preload cache
-# alive for a full day instead; ORDER/image writers already rebuild+rewarm snapshots,
-# expiry is validated locally on every request, and explicit revoke clears this cache.
-_HASH_TTL = 86400.0
-_SPACE_TTL = 86400.0
+# Non-sliding leases bound cross-worker staleness. Startup prewarm is only a
+# short-lived optimization, not a second authoritative public data loader.
+_HASH_TTL = 10.0
+_SPACE_TTL = 10.0
 _HASH_TOKEN_CACHE = {}
-_ORIGINAL_LOAD_PAGE_DATA = _page._load_page_data
 _ORIGINAL_REVOKE_LIVE_SHARE = getattr(_cloud_service, "revoke_live_share", None)
 _LAST_ACTIVE_HASHES = set()
 _LAST_WARM_ERROR = "not-run"
@@ -140,54 +137,6 @@ def _mark_warm_error(exc):
     _LAST_WARM_AT = time.monotonic()
 
 
-def _hot_load_page_data(token):
-    """Serve from process memory; one-row TiDB read remains the safe fallback."""
-    token = str(token or "").strip()
-    if not token:
-        return _ORIGINAL_LOAD_PAGE_DATA(token)
-
-    cached_share = _page._cache_get(_page._token_cache, token)
-    if cached_share is not None:
-        share, error = _page._validate_share(cached_share)
-        if error:
-            return share, None, error
-        customer_key = str(share.get("customer_key") or "").strip()
-        cached_bundle = _page._cache_get(_page._space_cache, customer_key)
-        if cached_bundle is not None:
-            bundle = copy.deepcopy(cached_bundle)
-            bundle["cache_state"] = "HIT"
-            return share, bundle, None
-
-    token_hash = _token_hash(token)
-    prewarmed_share = _page._cache_get(_HASH_TOKEN_CACHE, token_hash)
-    if prewarmed_share is not None:
-        share, error = _page._validate_share(prewarmed_share)
-        if error:
-            return share, None, error
-        customer_key = str(share.get("customer_key") or "").strip()
-        cached_bundle = _page._cache_get(_page._space_cache, customer_key)
-        if cached_bundle is not None:
-            _page._cache_put(_page._token_cache, token, dict(share), _page._TOKEN_TTL)
-            bundle = copy.deepcopy(cached_bundle)
-            bundle["cache_state"] = "HIT"
-            bundle["data_mode"] = "persistent-snapshot-prewarmed"
-            return share, bundle, None
-
-    share, bundle, error = _ORIGINAL_LOAD_PAGE_DATA(token)
-    if error:
-        return share, bundle, error
-    if share:
-        _page._cache_put(_HASH_TOKEN_CACHE, token_hash, dict(share), _HASH_TTL)
-    if share and bundle:
-        _cache_space(share.get("customer_key"), bundle)
-        known = "known" if token_hash in _LAST_ACTIVE_HASHES else "missing"
-        err = _LAST_WARM_ERROR or "none"
-        bundle = copy.deepcopy(bundle)
-        bundle["data_mode"] = f"persistent-snapshot-prewarm-fallback-{known}-e-{err}"
-        bundle["cache_state"] = "MISS"
-    return share, bundle, None
-
-
 def _revoke_live_share_and_drop_cache(raw_token):
     changed = _ORIGINAL_REVOKE_LIVE_SHARE(raw_token)
     if changed:
@@ -244,6 +193,7 @@ def _skip_duplicate_first_request_database_init():
 
 def install():
     _page._SPACE_TTL = _SPACE_TTL
+    _page._TOKEN_TTL = _HASH_TTL
     if callable(_ORIGINAL_REVOKE_LIVE_SHARE):
         _cloud_service.revoke_live_share = _revoke_live_share_and_drop_cache
 
@@ -255,7 +205,6 @@ def install():
         _mark_warm_error(exc)
         print(f"[WARN] ORDER share startup prewarm skipped: {type(exc).__name__}: {exc}")
 
-    _page._load_page_data = _hot_load_page_data
 
 
 install()
