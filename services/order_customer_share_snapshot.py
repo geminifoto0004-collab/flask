@@ -282,6 +282,20 @@ def _invalidate_local_cache(customer_key):
 
 
 
+def _publish_snapshot(customer_key, bundle):
+    """Publish committed data in the same per-customer critical section."""
+    from services import order_customer_share_hot_cache as hot
+    from services import order_share_direct_cover_cache as covers
+    from services import order_share_render_cache as html_cache
+
+    _invalidate_local_cache(customer_key)
+    covers._drop_customer(customer_key)
+    html_result = html_cache.refresh_customer_html(customer_key, bundle)
+    if bundle:
+        hot._cache_space(customer_key, bundle)
+    return html_result
+
+
 def rebuild_snapshot(customer_key):
     customer_key = str(customer_key or "").strip()
     if not customer_key:
@@ -315,7 +329,7 @@ def rebuild_snapshot(customer_key):
             _BUILD_SLOTS.release()
     try:
         _BUILD_PROGRESS[customer_key]['stage'] = 'invalidate_cache'
-        _invalidate_local_cache(customer_key)
+        _BUILD_PROGRESS[customer_key]['html_cache'] = _publish_snapshot(customer_key, bundle)
         _BUILD_PROGRESS[customer_key]['stage'] = 'complete'
         return bundle
     finally:
