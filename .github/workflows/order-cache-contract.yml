@@ -7,6 +7,8 @@ on:
       - 'tests/test_order_cache_identity.py'
       - 'tests/test_order_share_policy.py'
       - 'tests/test_order_manifest_batch.py'
+      - 'tests/test_order_share_html_evidence.py'
+      - 'app.py'
       - 'tests/test_order_read_ownership.py'
       - '.github/workflows/order-cache-contract.yml'
   push:
@@ -30,3 +32,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_order_read_ownership.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_share_policy.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_manifest_batch.py' -v
+      - run: python -m py_compile app.py
+      - run: python -m unittest discover -s tests -p 'test_order_share_html_evidence.py' -v
