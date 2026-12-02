@@ -4,6 +4,8 @@ This module is imported before b2_test_bp is registered. It intercepts the ORDER
 public-share endpoints and keeps hot public reads away from repeated schema checks
 and repeated TiDB token/asset lookups.
 """
+import copy
+import re
 from datetime import datetime
 from io import BytesIO
 import hashlib
@@ -20,7 +22,7 @@ from blueprints.b2_test_bp import (
     _order_cloud_auth_source,
 )
 from database import check_column_exists, get_cursor, get_db_connection, get_row_dict
-from services.order_share_image_policy import asset_allowed
+from services.order_share_image_policy import asset_allowed, bool_default, filter_assets_in_space
 
 _SCOPE_RANK = {'current': 0, '6m': 1, '12m': 2, 'all': 3}
 
@@ -142,15 +144,28 @@ def _ensure_share_columns():
             conn.close()
 
 
+def _share_state(share):
+    if not share:
+        return 'not_found'
+    if str(share.get('status') or '') != 'active':
+        return 'revoked'
+    expiry = share.get('expires_at')
+    if expiry:
+        parsed = _parse_dt(expiry)
+        if parsed is None or datetime.utcnow() >= parsed:
+            return 'expired'
+    return 'active'
+
+
 def _resolve_share(token):
+    """One complete permission read and one non-sliding cache for a share."""
     token = str(token or '').strip()
     if not token:
         return None, 'not_found'
-
     cached = _cache_get(_share_cache, token)
     if cached is not None:
-        share, state = cached
-        return dict(share) if share else None, state
+        share, _state = cached
+        return copy.deepcopy(share), _share_state(share)
 
     _ensure_share_columns()
     token_hash = share_token_hash(token)
@@ -163,43 +178,31 @@ def _resolve_share(token):
                        FROM cloud_share_tokens WHERE token_hash=? LIMIT 1""", (token_hash,))
         row = cur.fetchone()
         if not row:
-            _cache_put(_share_cache, token, (None, 'not_found'), 10.0)
+            _cache_put(_share_cache, token, (None, 'not_found'), _SHARE_CACHE_TTL)
             return None, 'not_found'
         share = get_row_dict(row, cur) or {}
         cur.execute(
-            """SELECT order_number, show_order, show_images, show_workflow_images
-               FROM cloud_share_order_visibility WHERE token_hash=?""",
-            (token_hash,),
-        )
+            """SELECT order_number, show_order, show_images, show_workflow_images, show_logistics
+               FROM cloud_share_order_visibility WHERE token_hash=?""", (token_hash,))
         share['order_visibility'] = {
-            str(item.get('order_number') or ''): {
-                'show_order': bool(item.get('show_order')),
-                'show_images': None if item.get('show_images') is None else bool(item.get('show_images')),
-                'show_workflow_images': None if item.get('show_workflow_images') is None else bool(item.get('show_workflow_images')),
+            str(item.get('order_number') or '').strip(): {
+                'show_order': bool_default(item.get('show_order'), False),
+                **{k: None if item.get(k) is None else bool_default(item[k])
+                   for k in ('show_images', 'show_workflow_images', 'show_logistics')},
             }
             for item in (get_row_dict(r, cur) or {} for r in cur.fetchall())
             if str(item.get('order_number') or '').strip()
         }
     finally:
         conn.close()
-    share['history_scope'] = _scope(share.get('history_scope') or 'current')
+    share['history_scope'] = _scope(share.get('history_scope'))
     share['status_filter_mode'] = _status_filter_mode(share.get('status_filter_mode'))
-    share['include_cancelled'] = bool(share.get('include_cancelled'))
-    share['show_pdf_pages'] = bool(share.get('show_pdf_pages'))
-    share['allow_report_pdf_download'] = bool(share.get('allow_report_pdf_download'))
-    share['show_images'] = bool(share.get('show_images'))
-    share['show_workflow_images'] = bool(share.get('show_workflow_images'))
-    if str(share.get('status') or '') != 'active':
-        state = 'revoked'
-    else:
-        state = 'active'
-        expiry = share.get('expires_at')
-        if isinstance(expiry, str):
-            try: expiry = datetime.fromisoformat(expiry.replace('Z', '+00:00')).replace(tzinfo=None)
-            except Exception: expiry = None
-        if expiry and datetime.utcnow() >= expiry:
-            state = 'expired'
-    _cache_put(_share_cache, token, (dict(share), state), _SHARE_CACHE_TTL)
+    share['include_cancelled'] = False
+    for flag in ('show_pdf_pages', 'show_images', 'show_workflow_images'):
+        share[flag] = bool_default(share.get(flag), True)
+    share['allow_report_pdf_download'] = bool_default(share.get('allow_report_pdf_download'), False)
+    state = _share_state(share)
+    _cache_put(_share_cache, token, (copy.deepcopy(share), state), _SHARE_CACHE_TTL)
     return share, state
 
 
@@ -256,52 +259,47 @@ def _wf_visible(wf, scope, include_cancelled):
 
 
 def _filter_space(space, share):
+    """Project request-owned data using the complete per-link policy."""
     if not isinstance(space, dict):
         return space
     scope = _scope((share or {}).get('history_scope'))
-    include_cancelled = bool((share or {}).get('include_cancelled'))
     visibility = (share or {}).get('order_visibility') or {}
     filtered = []
     for order in list(space.get('orders') or []):
         order_number = str((order or {}).get('order_number') or '').strip()
-        override = visibility.get(order_number) if isinstance(visibility, dict) else None
-        if isinstance(override, dict) and override.get('show_order') is False:
+        override = visibility.get(order_number, {}) if isinstance(visibility, dict) else {}
+        override = override if isinstance(override, dict) else {}
+        if override.get('show_order') is False:
             continue
-
-        # Persisted snapshots can outlive an order cancellation. The workflow may
-        # still have a non-cancelled production status, so filtering only workflow
-        # status leaks cancelled orders back into the public card count.
-        order_status = str(
-            (order or {}).get('order_status') or (order or {}).get('status') or ''
-        ).strip().upper()
+        order_status = str((order or {}).get('order_status') or (order or {}).get('status') or '').strip().upper()
         if order_status and order_status != 'ACTIVE':
             continue
+        show_logistics = bool_default(override.get('show_logistics'), True)
         workflows = list(order.get('workflows') or [])
         if workflows:
-            visible = [wf for wf in workflows if _wf_visible(wf, scope, include_cancelled)]
+            visible = [wf for wf in workflows if _wf_visible(wf, scope, False)]
             if not visible:
-                # Normal ORDER has aged out. The one deliberate exception is goods
-                # already in Iquique that FOTO SMART still reports as pending pickup.
-                # This branch only runs after all normal workflows are out of scope,
-                # so a <=3 month ORDER card can never be duplicated.
                 from services.order_cloud_service import _has_pending_pickup_logistics, _prepare_extra_pickup_order
-                if _has_pending_pickup_logistics(order):
-                    order = _prepare_extra_pickup_order(order, workflows)
-                else:
+                if not show_logistics or not _has_pending_pickup_logistics(order):
                     continue
+                order = _prepare_extra_pickup_order(order, workflows)
             else:
                 order['extra_pickup_only'] = False
                 order['workflows'] = visible
-
-        # Uploading an asset never implies that the customer may see it. Apply both
-        # global share switches and per-order overrides before HTML is rendered.
-        order['assets'] = [
-            asset for asset in (order.get('assets') or [])
-            if asset_allowed(asset, share)
-        ]
+                keys = {str(wf.get(k) or '').strip() for wf in visible
+                        for k in ('workflow_key', 'workflow_number')} - {''}
+                # Normal cards cannot expose media of an out-of-scope workflow.
+                for field in ('assets', 'documents'):
+                    order[field] = [item for item in (order.get(field) or [])
+                                    if not str(item.get('workflow_key') or '').strip()
+                                    or str(item.get('workflow_key') or '').strip() in keys]
+        if not show_logistics:
+            if order.get('extra_pickup_only'):
+                continue
+            order['logistics'] = []
         filtered.append(order)
     space['orders'] = filtered
-    return space
+    return filter_assets_in_space(space, share)
 
 
 def _load_customer_space(customer_key):
@@ -325,21 +323,59 @@ def _load_customer_space(customer_key):
     return copy.deepcopy(space)
 
 
-def _asset_for_share(token, asset_key):
-    share, state = _resolve_share(token)
-    if state != 'active': return None, None, _error_response(state)
+def _visible_asset(bundle, share, asset_key):
+    """Use the exact wall projection for media, copying only its parent order."""
+    customer = str(share.get('customer_key') or '').strip()
+    for order in ((bundle or {}).get('space') or {}).get('orders') or []:
+        if not isinstance(order, dict):
+            continue
+        if order.get('customer_key') and str(order['customer_key']) != customer:
+            continue
+        if not any(str(a.get('asset_key') or '').lower() == asset_key for a in order.get('assets') or []):
+            continue
+        space = _filter_space({'orders': [copy.deepcopy(order)]}, share)
+        for visible in space.get('orders') or []:
+            for asset in visible.get('assets') or []:
+                if str(asset.get('asset_key') or '').lower() != asset_key:
+                    continue
+                if asset.get('customer_key') and str(asset['customer_key']) != customer:
+                    continue
+                if str(asset.get('order_number') or visible.get('order_number') or '') != str(visible.get('order_number') or ''):
+                    continue
+                if asset.get('object_key'):
+                    return dict(asset, customer_key=customer, order_number=visible.get('order_number'))
+    return None
 
-    asset = _cache_get(_asset_cache, asset_key)
-    if asset is None:
+
+def _asset_for_share(token, asset_key):
+    asset_key = str(asset_key or '').strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{64}', asset_key):
+        return None, None, Response('Archivo no encontrado.', 404, mimetype='text/plain')
+    share, state = _resolve_share(token)
+    if state != 'active':
+        return share, None, _error_response(state)
+    from services import order_public_share_multi_b2_page as page
+    bundle = page._cache_get(page._space_cache, str(share.get('customer_key') or '').strip())
+    if bundle is None:
+        share, bundle, error = page._load_page_data(token)
+        if error:
+            return share, None, error
+        if not share or _share_state(share) != 'active':
+            return share, None, _error_response(_share_state(share))
+    asset = _visible_asset(bundle, share, asset_key)
+    if not asset:
+        return share, None, Response('Archivo no encontrado.', 404, mimetype='text/plain')
+    if 'thumb_object_key' not in asset:
+        # Old snapshots can lack thumb metadata. Enrich only an already-visible
+        # asset whose indexed identity still matches; never authorize by this query.
         from services.order_cloud_asset_service import get_asset
-        asset = get_asset(asset_key)
-        if asset:
-            _cache_put(_asset_cache, asset_key, dict(asset), _ASSET_CACHE_TTL)
-    if not asset or asset.get('customer_key') != share.get('customer_key'):
-        return share, None, Response('Archivo no encontrado.', 404, mimetype='text/plain')
-    if not asset_allowed(asset, share):
-        return share, None, Response('Archivo no encontrado.', 404, mimetype='text/plain')
-    return share, dict(asset), None
+        current = get_asset(asset_key)
+        identity = ('customer_key', 'order_number', 'workflow_key', 'sha256', 'object_key')
+        if not current or any(str(current.get(k) or '') != str(asset.get(k) or '') for k in identity):
+            return share, None, Response('Archivo no encontrado.', 404, mimetype='text/plain')
+        for key in ('thumb_object_key', 'thumb_sha256', 'thumb_content_type', 'thumb_file_size', 'storage_backend'):
+            asset[key] = current.get(key)
+    return share, asset, None
 
 
 def _presigned_get(asset, seconds=900):
