@@ -1,10 +1,9 @@
 """Keep active ORDER share snapshots hot before customers arrive.
 
 The public share path is intentionally kept away from TiDB on normal customer GETs.
-Startup preloads active token hashes + persisted customer snapshots, snapshot rebuilds
-immediately repopulate the same process cache, and cache entries live for one day so
-Gunicorn pre-fork workers do not fall back to TiDB merely because a background thread
-was lost after fork.
+Startup preloads active token hashes + persisted customer snapshots. Committed
+snapshot publication updates the same process cache. Short, non-sliding leases
+bound staleness across Gunicorn workers; no background read is needed.
 
 No image bytes, B2 credentials, raw share tokens, LAN SQLite data, phone/payment or
 other private fields are cached here.
