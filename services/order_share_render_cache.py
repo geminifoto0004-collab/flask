@@ -53,7 +53,6 @@ _APP = None
 _TEMPLATE_HASH = ""
 
 _ORIGINAL_RENDER_TEMPLATE = _page.render_template
-_ORIGINAL_CACHE_SPACE = _hot._cache_space
 _ORIGINAL_REVOKE = getattr(_cloud_service, "revoke_live_share", None)
 
 
@@ -336,25 +335,36 @@ def _hot_shares():
     return shares
 
 
-def _db_shares():
-    """Fallback/enrichment source for startup if the hot token cache was empty."""
+def _db_shares(customer_key=None):
+    """Load active share policies, scoped to one customer for snapshot publication."""
+    scope = None if customer_key is None else str(customer_key or "").strip()
+    if scope == "":
+        return []
+    condition = " AND s.customer_key=?" if scope is not None else ""
+    params = (scope,) if scope is not None else ()
     result = []
     try:
         conn = get_db_connection()
         cur = get_cursor(conn)
         try:
             cur.execute(
-                """SELECT token_hash, customer_key, mode, status, source_site,
-                          created_at, expires_at, history_scope, status_filter_mode, include_cancelled
-                   FROM cloud_share_tokens
-                   WHERE status='active' AND customer_key IS NOT NULL"""
+                """SELECT s.token_hash, s.customer_key, s.mode, s.status, s.source_site,
+                          s.created_at, s.expires_at, s.history_scope, s.status_filter_mode,
+                          s.include_cancelled, s.show_pdf_pages, s.allow_report_pdf_download,
+                          s.show_images, s.show_workflow_images
+                   FROM cloud_share_tokens s
+                   WHERE s.status='active' AND s.customer_key IS NOT NULL""" + condition,
+                params,
             )
             rows = [get_row_dict(row, cur) for row in cur.fetchall()]
-            # Hydrate every token's visibility policy before constructing HTML.
-            # Do not make a shared, unscoped customer page at startup.
-            cur.execute("""SELECT token_hash, order_number, show_order, show_images,
-                                  show_workflow_images, show_logistics
-                           FROM cloud_share_order_visibility""")
+            cur.execute(
+                """SELECT v.token_hash, v.order_number, v.show_order, v.show_images,
+                          v.show_workflow_images, v.show_logistics
+                   FROM cloud_share_order_visibility v
+                   INNER JOIN cloud_share_tokens s ON s.token_hash=v.token_hash
+                   WHERE s.status='active' AND s.customer_key IS NOT NULL""" + condition,
+                params,
+            )
             policies = {}
             for record in cur.fetchall():
                 value = get_row_dict(record, cur) or {}
@@ -375,6 +385,8 @@ def _db_shares():
             if not error and share:
                 result.append(share)
     except Exception as exc:
+        if scope is not None:
+            raise
         print(
             f"[WARN] ORDER share HTML startup token scan skipped: "
             f"{type(exc).__name__}: {exc}"
@@ -558,22 +570,31 @@ def invalidate_customer_html_cache(customer_key, *, purge_persisted=False):
             conn.close()
 
 
-def _cache_space_and_prerender(customer_key, bundle):
-    result = _ORIGINAL_CACHE_SPACE(customer_key, bundle)
+def refresh_customer_html(customer_key, bundle):
+    """Invalidate derived HTML once after a committed snapshot; never on a cache fill."""
     customer_key = str(customer_key or "").strip()
     if not customer_key:
-        return result
+        return {"state": "skipped"}
     try:
-        _drop_customer(customer_key)
-        for share in _active_shares():
-            if str(share.get("customer_key") or "").strip() == customer_key:
-                _build_variant(share, bundle=bundle)
+        # Remove obsolete variants even when the last order disappeared or a
+        # later render cannot finish. This deletes cache rows, not ORDER data.
+        invalidate_customer_html_cache(customer_key, purge_persisted=True)
+        if not bundle:
+            return {"state": "empty"}
+        if not _APP or not _TEMPLATE_HASH:
+            return {"state": "deferred", "reason": "renderer_not_ready"}
+        shares = _db_shares(customer_key)
+        prepared = sum(bool(_build_variant(share, bundle=bundle)) for share in shares)
+        return {
+            "state": "memory_prepared" if prepared == len(shares) else "deferred",
+            "variants": len(shares),
+            "prepared": prepared,
+        }
     except Exception as exc:
-        print(
-            f"[WARN] ORDER share HTML refresh skipped for {customer_key}: "
-            f"{type(exc).__name__}: {exc}"
-        )
-    return result
+        # A committed TiDB snapshot is not rolled back or rebuilt simply
+        # because optional HTML pre-rendering failed. Expose this separately.
+        print(f"[WARN] ORDER share HTML refresh deferred for {customer_key}: {type(exc).__name__}: {exc}")
+        return {"state": "deferred", "reason": type(exc).__name__}
 
 
 def _cover_assets(space, limit=_DIRECT_COVER_LIMIT):
@@ -754,7 +775,6 @@ def _order_share_html_startup(state):
 
 
 def install():
-    _hot._cache_space = _cache_space_and_prerender
     _page.render_template = _cached_render_template
     if callable(_ORIGINAL_REVOKE):
         _cloud_service.revoke_live_share = _revoke_and_drop_html
