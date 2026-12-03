@@ -1501,7 +1501,7 @@ def ensure_order_owners_fast_batch(orders, source_site=None, *, expected_target=
         conn.close()
     confirmed = [str(row["order_number"]).strip() for row in orders]
     return {"count": len(confirmed), "orders": confirmed, "customer_keys": sorted(customers),
-            "target": expected_target,
+            **({"target": expected_target} if expected_target is not None else {}),
             "timeline_items": total_timeline, "fast": True, "written": written}
 
 
