@@ -14,7 +14,9 @@ class StablePresignTests(unittest.TestCase):
     def _run(self, physical=None, *, file_size=500000, b2_found=True):
         tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
         node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_direct_presign_result')
+        import b2_targets
         scope = {
+            'slots': b2_targets,
             '_validate_sha256': lambda value: value,
             '_validate_content_type': lambda value: value,
             '_resolve_owner': lambda order, workflow, conn=None: (order, 'customer-a', workflow),
