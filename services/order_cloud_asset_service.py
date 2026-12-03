@@ -545,8 +545,9 @@ def set_asset_visibility_batch(customer_key, items, expected_target):
     expected_target = str(expected_target or "").strip().upper()
     if not customer_key:
         raise ValueError("customer_key is required")
-    if expected_target not in {"TIDB1", "TIDB2"}:
-        raise ValueError("target must be TIDB1 or TIDB2")
+    from tidb_targets import valid_target
+    if not valid_target(expected_target):
+        raise ValueError("invalid TiDB target")
     if not isinstance(items, list) or not items or len(items) > 1000:
         raise ValueError("items must contain 1..1000 asset visibility updates")
     updates = {}
