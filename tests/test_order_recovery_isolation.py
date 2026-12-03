@@ -65,7 +65,7 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(self.calls,[("db","TIDB3"),("client","b2_3"),("get","newbucket","original"),("get","newbucket","thumb")])
 
     def test_old_credentials_are_rejected_before_io(self):
-        for name in ("TIDB1_URL","TIDB2_HOST","DATABASE_URL","MYSQL_HOST","B2_KEY_ID","B2_2_ENDPOINT","B2_4_BUCKET_NAME"):
+        for name in ("TIDB1_URL","TIDB2_HOST","DATABASE_URL","MYSQL_HOST","B2_KEY_ID","B2_2_ENDPOINT","B2_4_BUCKET_NAME","ORDER_CDN_BASE_URL"):
             with patch.dict(os.environ,{name:"not-for-this-service"}):
                 with self.assertRaises(ValueError):m.verify_media("TIDB3","b2_3",[self.key])
         self.assertEqual(self.calls,[])
