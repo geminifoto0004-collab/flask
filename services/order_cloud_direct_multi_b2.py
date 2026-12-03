@@ -538,8 +538,9 @@ def _sync_connection(payload):
     target = str((payload or {}).get('target') or '').strip().upper()
     if not target:
         return get_db_connection()
-    if target not in {'TIDB1', 'TIDB2'}:
-        raise ValueError('invalid TiDB target')
+    from tidb_targets import valid_target, selected_target, failover_enabled
+    if not valid_target(target) or (not failover_enabled() and selected_target() not in ('AUTO', target)):
+        raise ValueError('invalid or inactive TiDB target')
     return get_db_connection_for_target(target)
 
 @b2_test_bp.route('/api/order-cloud/assets/direct-presign', methods=['POST'])
