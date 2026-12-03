@@ -202,20 +202,34 @@ def policy_digest(state):
 
 
 def active_roster_digest(state):
-    """Bind the exported snapshot to the WEB roster consumed by B."""
+    """Bind the snapshot to the actual per-link policies consumed by B."""
+    flags = ("show_order", "show_images", "show_workflow_images", "show_logistics")
+    overrides = {}
+    for row in state["tables"]["cloud_share_order_visibility"]:
+        overrides.setdefault(row["token_hash"], {})[row["order_number"]] = {
+            k: None if row[k] is None else bool(row[k]) for k in flags}
     rows = []
     for row in state["tables"]["cloud_share_tokens"]:
         if row["status"] != "active":
             continue
         expiry = row["expires_at"]
+        epoch = 0
         if expiry:
             dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            if dt.timestamp() <= state["captured_at"]:
+            epoch = int(dt.timestamp())
+            if epoch <= state["captured_at"]:
                 continue
-        rows.append([row["token_hash"], row["customer_key"]])
-    return hashlib.sha256(_canonical(sorted(rows))).hexdigest(), len(rows)
+        rows.append({
+            "share_id": row["token_hash"], "customer_key": row["customer_key"],
+            "expires_at_epoch": epoch, "is_permanent": not bool(expiry),
+            "history_scope": str(row["history_scope"] or "current"),
+            **{k: bool(row[k]) for k in ("show_images", "show_workflow_images", "show_pdf_pages")},
+            "order_visibility": overrides.get(row["token_hash"], {}),
+        })
+    rows.sort(key=lambda row: row["share_id"])
+    return hashlib.sha256(_canonical(rows)).hexdigest(), len(rows)
 
 
 def recovery_proof(state, *, backup=None, expected_digest=None):
