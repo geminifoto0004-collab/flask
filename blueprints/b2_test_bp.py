@@ -262,7 +262,10 @@ def order_cloud_sync_logistics_batch():
         body = request.get_json(silent=True) or {}
         orders = body.get("orders") or []
         from services.order_cloud_service import sync_logistics_batch
-        result = sync_logistics_batch(orders, source_site=source_site)
+        expected = body.get("target")
+        if expected is not None and not __import__("tidb_targets").valid_target(expected):
+            raise ValueError("invalid TiDB target")
+        result = sync_logistics_batch(orders, source_site=source_site, expected_target=expected)
         for customer_key in result.get("customer_keys") or []:
             try:
                 from services.order_public_share_fast import invalidate_customer_space_cache
@@ -558,7 +561,7 @@ def order_cloud_sync_orders_delta():
             result = probe_order_deltas(body["fingerprints"])
         else:
             target = body["target"]
-            if target not in ("TIDB1", "TIDB2"):
+            if not __import__("tidb_targets").valid_target(target):
                 raise ValueError("invalid TiDB target")
             result = ensure_order_owners_fast_batch(body["orders"], source_site, expected_target=target)
         return jsonify({"ok": True, "result": result})
@@ -603,7 +606,7 @@ def order_cloud_sync_orders_upsert_only():
             result = probe_order_deltas(body["fingerprints"], include_new=True)
         else:
             target = body["target"]
-            if target not in ("TIDB1", "TIDB2"):
+            if not __import__("tidb_targets").valid_target(target):
                 raise ValueError("invalid TiDB target")
             result = ensure_order_owners_fast_batch(
                 body["orders"], source_site, expected_target=target, upsert_only=True)
@@ -685,7 +688,7 @@ def order_cloud_sync_orders_index():
         if not 1 <= limit <= 2000:
             raise ValueError("limit must be 1..2000")
         target = str(body.get("target") or "").upper()
-        if target and target not in ("TIDB1", "TIDB2"):
+        if target and not __import__("tidb_targets").valid_target(target):
             raise ValueError("invalid TiDB target")
         cursor = body.get("cursor")
         if cursor is not None and (not isinstance(cursor, dict) or cursor.get("entity") != entity
