@@ -174,6 +174,10 @@ def target_candidates(preferred=None, *, allow_failover=None) -> list[str]:
 
 def pymysql_kwargs(target: str, *, database_override=None, require_database=True,
                     connect_timeout=10, read_timeout=10, write_timeout=10) -> dict:
+    # G acceptance: reject an inactive slot before credentials or sockets.
+    if str(os.getenv("ORDER_RECOVERY_ISOLATED", "")).strip().lower() in ("1", "true", "yes", "on"):
+        if selected_target() == "AUTO" or failover_enabled() or mirror_enabled() or target != selected_target():
+            raise ValueError("isolated recovery forbids inactive TiDB connections")
     cfg = target_settings(
         target,
         database_override=database_override,
