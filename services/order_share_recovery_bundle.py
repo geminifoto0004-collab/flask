@@ -272,25 +272,40 @@ def export_response():
             return jsonify({"ok": False, "error": "recovery request too large"}), 413
         payload = json.loads(raw)
         if not isinstance(payload, dict) or not set(payload).issubset(
-            {"expected_target", "expected_backend", "verify_bundle", "expected_policy_sha256"}
+            {"expected_target", "expected_backend", "verify_bundle", "expected_policy_sha256", "verify_media", "isolated"}
         ):
             return jsonify({"ok": False, "error": "invalid recovery request"}), 400
         expected = payload.get("expected_target")
         backend = payload.get("expected_backend")
         verify_bundle = payload.get("verify_bundle")
         expected_digest = payload.get("expected_policy_sha256")
-        if "verify_bundle" in payload or "expected_policy_sha256" in payload:
+        if "verify_bundle" in payload or "expected_policy_sha256" in payload or "verify_media" in payload:
             if (not valid_target(expected) or selected_target() != expected
                     or failover_enabled() or mirror_enabled() or not slots.active_only()
                     or slots.selected_backend() != backend):
                 return jsonify({"ok": False, "error": "recovery requires pinned TiDB and B2"}), 409
             slots.config(backend, required=True)
-            if ("verify_bundle" in payload) == ("expected_policy_sha256" in payload):
+            if sum(k in payload for k in ("verify_bundle", "expected_policy_sha256", "verify_media")) != 1:
                 return jsonify({"ok": False, "error": "invalid recovery proof mode"}), 400
             if "verify_bundle" in payload and not isinstance(verify_bundle, dict):
                 return jsonify({"ok": False, "error": "invalid recovery bundle"}), 400
             if "expected_policy_sha256" in payload and not HEX.fullmatch(str(expected_digest or "")):
                 return jsonify({"ok": False, "error": "invalid recovery policy digest"}), 400
+        if payload.get("isolated") is True or "verify_media" in payload:
+            from services.order_recovery_isolation import isolation_proof, verify_media
+            try:
+                isolation = isolation_proof(expected, backend)
+            except ValueError:
+                return jsonify({"ok": False, "error": "recovery isolation not configured"}), 409
+            if "verify_media" in payload:
+                try:
+                    result = verify_media(expected, backend, payload["verify_media"])
+                    return jsonify({"ok": True, "result": result}), 200, {"Cache-Control": "private, no-store"}
+                except Exception as exc:
+                    print("[ORDER] isolated media verification unavailable:", type(exc).__name__)
+                    return jsonify({"ok": False, "error": "recovery media unconfirmed"}), 503
+        else:
+            isolation = None
         try:
             backup = unseal(verify_bundle, key, namespace) if verify_bundle is not None else None
         except Exception:
@@ -309,6 +324,8 @@ def export_response():
         proof.update(target=state["source_target"], backend=slots.selected_backend(),
                      active_only=slots.active_only(),
                      pinned=not failover_enabled() and not mirror_enabled())
+        if isolation is not None:
+            proof["isolation"] = isolation
         result = {"source_target": state["source_target"], "captured_at": state["captured_at"],
                   "share_rows": len(state["tables"]["cloud_share_tokens"]),
                   "visibility_rows": len(state["tables"]["cloud_share_order_visibility"]),
