@@ -70,6 +70,71 @@ def _snapshot_manifest(raw):
         return None, None, None
 
 
+def _snapshot_batch(customers):
+    """Fresh persisted ID evidence, no full ORDER/asset reads or B2 access."""
+    if (not isinstance(customers, list) or not 1 <= len(customers) <= 25
+            or any(not isinstance(k, str) or not k.strip() or len(k) > 191
+                   or k != k.strip() for k in customers)
+            or len(set(customers)) != len(customers)):
+        raise ValueError("snapshot_customers must contain 1..25 unique customer keys")
+    conn = get_db_connection()
+    try:
+        cur = get_cursor(conn)
+        target = str(getattr(conn, "active_target", "") or "")
+        requested = " UNION ALL ".join("SELECT ? AS customer_key" for _ in customers)
+        # One statement: an absent snapshot is a confirmed empty ID set only
+        # when the same read proves there are no active source orders.
+        cur.execute(
+            "SELECT r.customer_key, p.customer_key AS persisted_customer_key, p.payload, p.updated_at, "
+            "CASE WHEN p.customer_key IS NULL THEN EXISTS("
+            "SELECT 1 FROM cloud_orders o WHERE o.customer_key=r.customer_key AND o.active=TRUE "
+            "AND UPPER(COALESCE(NULLIF(TRIM(o.order_status),''),'ACTIVE'))='ACTIVE') ELSE 0 END AS source_present "
+            "FROM (" + requested + ") r LEFT JOIN cloud_customer_share_snapshot p "
+            "ON p.customer_key=r.customer_key", tuple(customers))
+        rows = {}
+        for raw in cur.fetchall():
+            row = get_row_dict(raw, cur) or {}
+            customer = row.get("customer_key")
+            if customer not in customers or customer in rows:
+                raise ValueError("snapshot batch customer identity mismatch")
+            persisted_key = row.get("persisted_customer_key")
+            if persisted_key is not None and persisted_key != customer:
+                raise ValueError("snapshot batch customer identity mismatch")
+            payload = row.get("payload")
+            numbers, cards = None, None
+            if persisted_key is None and row.get("source_present") == 0:
+                numbers, cards = [], []
+            if persisted_key is not None:
+                try:
+                    parsed = json.loads(payload)
+                    orders = parsed["space"]["orders"]
+                    valid = isinstance(orders, list) and all(
+                        isinstance(order, dict) and isinstance(order.get("order_number"), str)
+                        and bool(order["order_number"].strip())
+                        and isinstance(order.get("workflows", []), list)
+                        and all(isinstance(w, dict) and isinstance(w.get("workflow_number") or w.get("workflow_key"), str)
+                                and bool((w.get("workflow_number") or w.get("workflow_key")).strip())
+                                for w in order.get("workflows", []))
+                        for order in orders)
+                except (TypeError, ValueError, KeyError):
+                    valid = False
+                if valid:
+                    numbers, cards, _ = _snapshot_manifest(payload)
+            rows[customer] = {
+                "customer_key": customer,
+                "tidb_workflow_target": target,
+                "snapshot_order_numbers": numbers,
+                "snapshot_card_keys": cards,
+                "snapshot_updated_at": str(row.get("updated_at") or ""),
+            }
+        if set(rows) != set(customers):
+            raise ValueError("snapshot batch incomplete")
+        return {"snapshot_batch_version": 1, "tidb_workflow_target": target,
+                "snapshot_batch": [rows[customer] for customer in customers]}
+    finally:
+        conn.close()
+
+
 @b2_test_bp.before_app_request
 def _reconcile_customer_orders():
     if request.method != "POST" or request.path not in {
@@ -87,6 +152,13 @@ def _reconcile_customer_orders():
     try:
         _ensure_order_cloud_tables()
         payload = request.get_json(silent=True) or {}
+        if request.path.endswith("/manifest") and "snapshot_customers" in payload:
+            try:
+                result = _snapshot_batch(payload["snapshot_customers"])
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+            return jsonify({"ok": True, "result": result})
+
         customer_key = str(payload.get("customer_key") or "").strip()
         workflow_numbers = payload.get("workflow_order_numbers", None)
         if workflow_numbers is not None:

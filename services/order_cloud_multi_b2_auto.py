@@ -8,6 +8,8 @@ Rules:
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 import threading
 import time
 import uuid
@@ -118,7 +120,7 @@ def probe_backend_class_b(backend, force=False):
     PUT could still leave the image unreadable to customers.
     """
     backend = str(backend or '').strip().lower()
-    if backend not in (PRIMARY, SECONDARY):
+    if backend not in slots.operation_backends():
         return {'backend': backend, 'configured': False, 'class_b_ok': False, 'status': 'invalid_backend'}
 
     if not backend_ready(backend):
@@ -173,30 +175,20 @@ def probe_backend_class_b(backend, force=False):
 
 
 def select_readable_backend(force_probe=False):
-    """Primary first; secondary only when primary is not readable."""
-    primary = probe_backend_class_b(PRIMARY, force=force_probe)
-    if primary.get('class_b_ok'):
-        return PRIMARY, {'primary': primary, 'secondary': None, 'selected': PRIMARY}
-
-    secondary = probe_backend_class_b(SECONDARY, force=force_probe)
-    if secondary.get('class_b_ok'):
-        return SECONDARY, {'primary': primary, 'secondary': secondary, 'selected': SECONDARY}
-
-    def _short(item):
-        if not item:
-            return 'unknown'
-        return f"{item.get('status')} HTTP={item.get('http_status')} AWS={item.get('aws_code')}"
-
-    raise RuntimeError(
-        'No readable B2 backend is available for ORDER images. '
-        f"primary={_short(primary)}; secondary={_short(secondary)}"
-    )
+    states = {}
+    for backend in slots.operation_backends():
+        states[backend] = probe_backend_class_b(backend, force=force_probe)
+        if states[backend].get('class_b_ok'):
+            return backend, {'primary': states.get(PRIMARY), 'secondary': states.get(SECONDARY),
+                             'selected': backend, 'backends': states}
+    summary = '; '.join(f"{backend}={state.get('status')} HTTP={state.get('http_status')}"
+                        for backend, state in states.items())
+    raise RuntimeError('No readable B2 backend is available for ORDER images. ' + summary)
 
 
 def put_auto(object_key, data, content_type, metadata=None, cache_control=None):
-    """Legacy ORDER upload path: new PUTs use Primary only, no failover."""
-    if not backend_ready(PRIMARY):
-        raise RuntimeError("Primary B2 is not configured; new image upload deferred")
-    put_to_backend(PRIMARY, object_key, data, content_type,
-                   metadata=metadata, cache_control=cache_control)
-    return PRIMARY, {"selected": PRIMARY, "mode": "primary_only_new_images"}
+    backend = slots.new_write_backend()
+    if not backend_ready(backend):
+        raise RuntimeError("Selected B2 is not configured; new image upload deferred")
+    put_to_backend(backend, object_key, data, content_type, metadata=metadata, cache_control=cache_control)
+    return backend, {"selected": backend, "mode": "active_only" if slots.active_only() else "primary_only_new_images"}

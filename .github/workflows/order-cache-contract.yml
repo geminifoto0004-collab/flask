@@ -6,12 +6,29 @@ on:
       - 'tests/test_order_snapshot_publication.py'
       - 'tests/test_order_cache_identity.py'
       - 'tests/test_order_share_policy.py'
+      - 'tests/test_order_manifest_batch.py'
+      - 'tests/test_order_share_html_evidence.py'
+      - 'tests/test_order_recovery_integration.py'
+      - 'blueprints/b2_test_bp.py'
+      - 'tests/test_order_share_recovery_bundle.py'
+      - 'tests/test_order_prepared_recovery_routes.py'
+      - 'tests/test_order_recovery_isolation.py'
+      - 'tests/test_explicit_tidb_slots.py'
+      - 'tests/test_explicit_b2_slots.py'
+      - 'b2_targets.py'
+      - 'tidb_targets.py'
+      - 'database.py'
+      - 'config.py'
+      - 'order_share_recovery_tool.py'
+      - 'app.py'
       - 'tests/test_order_read_ownership.py'
       - '.github/workflows/order-cache-contract.yml'
   push:
     branches:
       - refactor/order-snapshot-publication
       - refactor/order-share-policy
+      - refactor/order-portable-recovery
+      - refactor/order-recovery-integration
 permissions:
   contents: read
 jobs:
@@ -27,3 +44,16 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_order_cache_identity.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_read_ownership.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_share_policy.py' -v
+      - run: python -m pip install 'cryptography>=42,<47' 'Flask==2.3.3'
+      - run: python -m py_compile app.py order_share_recovery_tool.py
+      - run: python -m unittest discover -s tests -p 'test_order_share_recovery_bundle.py' -v
+      - run: python -m py_compile tidb_targets.py database.py config.py
+      - run: python -m unittest discover -s tests -p 'test_explicit_tidb_slots.py' -v
+      - run: python -m py_compile b2_targets.py
+      - run: python -m unittest discover -s tests -p 'test_explicit_b2_slots.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_prepared_recovery_routes.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_recovery_isolation.py' -v
+      - run: python -m py_compile blueprints/b2_test_bp.py
+      - run: python -m unittest discover -s tests -p 'test_order_manifest_batch.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_share_html_evidence.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_recovery_integration.py' -v

@@ -6,6 +6,8 @@ and never performs B2 HEAD/GET/resize/PUT work while a customer is swiping.
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 from services.order_share_links import share_token_hash
 
 import hashlib
@@ -334,13 +336,8 @@ def signed_thumb_get(asset, seconds=600):
     thumb_key = str((asset or {}).get("thumb_object_key") or "").strip()
     if not thumb_key or not thumb_key.startswith("order-cloud/thumbs/"):
         raise ValueError("thumbnail metadata is not available")
-    backend = str((asset or {}).get("storage_backend") or PRIMARY).strip().lower()
-    if backend not in _media._ALLOWED_BACKENDS:
-        backend = PRIMARY
-    # Match full-image failover while keeping the existing thumbnail object key.
-    if has_request_context() and request.args.get("b2_failover") == "1":
-        backend = _media.SECONDARY if backend == PRIMARY else PRIMARY
-        config_for_backend(backend, required=True)
+    backend = slots.recorded_backend((asset or {}).get("storage_backend"),
+        failover=has_request_context() and request.args.get("b2_failover") == "1")
     cdn_url = _media._cdn_asset_url({"object_key": thumb_key, "storage_backend": backend})
     if cdn_url:
         return cdn_url, backend

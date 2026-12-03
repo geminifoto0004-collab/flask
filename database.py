@@ -20,6 +20,7 @@ from tidb_targets import (
     selected_target as tidb_selected_target,
     target_candidates as tidb_target_candidates,
     target_configured as tidb_target_configured,
+    valid_target as tidb_valid_target,
 )
 
 # ?¹æ?è³æ?åº«é??å??¥ç¸?æ¨¡çµ?
@@ -209,9 +210,11 @@ def _raw_mysql_connection_for_target(target, *, pooled=True):
 def get_db_connection_for_target(target, *, pooled=True):
     """Connect to one exact TiDB target without failover or mirrored writes."""
     target = str(target or '').strip().upper()
-    if target not in {'TIDB1', 'TIDB2'}:
-        raise ValueError('target must be TIDB1 or TIDB2')
-    return AdaptedConnection(_raw_mysql_connection_for_target(target, pooled=pooled))
+    if not tidb_valid_target(target):
+        raise ValueError('invalid TiDB target')
+    connection = AdaptedConnection(_raw_mysql_connection_for_target(target, pooled=pooled))
+    connection.active_target = target
+    return connection
 
 
 def _select_mysql_connection():
@@ -302,13 +305,10 @@ def get_db_connection():
 
         if config.DATABASE_TYPE in ('mysql', 'tidb'):
             active, active_target = _select_mysql_connection()
-            mirror_target = tidb_other_target(active_target)
-            if (
-                tidb_mirror_enabled()
-                and tidb_target_configured(mirror_target)
-                and mirror_target != active_target
-            ):
-                return CloudMirroredConnection(active, active_target, mirror_target)
+            if tidb_mirror_enabled():
+                mirror_target = tidb_other_target(active_target)
+                if tidb_target_configured(mirror_target) and mirror_target != active_target:
+                    return CloudMirroredConnection(active, active_target, mirror_target)
             active.active_target = active_target
             return active
 

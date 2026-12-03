@@ -9,9 +9,14 @@ Goals:
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
 
 _TARGETS = ("TIDB1", "TIDB2")
+
+
+def valid_target(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"TIDB[1-9][0-9]{0,8}", value))
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -23,16 +28,18 @@ def _env_bool(name: str, default: bool) -> bool:
 
 def selected_target() -> str:
     value = str(os.environ.get("DB_TARGET") or "TIDB1").strip().upper()
-    if value not in {"TIDB1", "TIDB2", "AUTO"}:
-        raise ValueError("DB_TARGET must be TIDB1, TIDB2 or AUTO")
+    if value != "AUTO" and not valid_target(value):
+        raise ValueError("DB_TARGET must be TIDB<number> or AUTO")
+    if value not in (*_TARGETS, "AUTO") and (
+        _env_bool("TIDB_FAILOVER_ENABLED", False) or _env_bool("TIDB_MIRROR_ENABLED", False)
+    ):
+        raise ValueError("Additional targets require single-target mode")
     return value
 
 
 def preferred_target() -> str:
     value = selected_target()
-    if value == "TIDB2":
-        return "TIDB2"
-    return "TIDB1"
+    return "TIDB1" if value == "AUTO" else value
 
 
 def other_target(target: str) -> str:
@@ -43,10 +50,12 @@ def other_target(target: str) -> str:
 
 
 def failover_enabled() -> bool:
-    return _env_bool("TIDB_FAILOVER_ENABLED", True)
+    return _env_bool("TIDB_FAILOVER_ENABLED", selected_target() in (*_TARGETS, "AUTO"))
 
 
 def mirror_enabled() -> bool:
+    if selected_target() not in (*_TARGETS, "AUTO"):
+        return False
     default = bool(
         (os.environ.get("TIDB2_URL") or "").strip()
         or (
@@ -61,15 +70,15 @@ def _target_url(target: str) -> str:
     target = str(target or "").strip().upper()
     if target == "TIDB1":
         return (os.environ.get("TIDB1_URL") or os.environ.get("DATABASE_URL") or "").strip()
-    if target == "TIDB2":
-        return (os.environ.get("TIDB2_URL") or "").strip()
-    raise ValueError("target must be TIDB1 or TIDB2")
+    if valid_target(target):
+        return (os.environ.get(target + "_URL") or "").strip()
+    raise ValueError("invalid TiDB target")
 
 
 def target_settings(target: str, *, database_override=None, require_database=True) -> dict:
     target = str(target or "").strip().upper()
-    if target not in _TARGETS:
-        raise ValueError("target must be TIDB1 or TIDB2")
+    if not valid_target(target):
+        raise ValueError("invalid TiDB target")
 
     url = _target_url(target)
     parsed = urllib.parse.urlparse(url) if url else None
@@ -113,15 +122,15 @@ def target_settings(target: str, *, database_override=None, require_database=Tru
                   or "")
         )
     else:
-        host = (parsed.hostname if parsed else None) or os.environ.get("TIDB2_HOST") or ""
-        port = (parsed.port if parsed else None) or os.environ.get("TIDB2_PORT") or 4000
-        user = (parsed.username if parsed else None) or os.environ.get("TIDB2_USER") or ""
-        password = (parsed.password if parsed else None) or os.environ.get("TIDB2_PASSWORD") or ""
+        host = (parsed.hostname if parsed else None) or os.environ.get(target + "_HOST") or ""
+        port = (parsed.port if parsed else None) or os.environ.get(target + "_PORT") or 4000
+        user = (parsed.username if parsed else None) or os.environ.get(target + "_USER") or ""
+        password = (parsed.password if parsed else None) or os.environ.get(target + "_PASSWORD") or ""
         database = (
             database_override
             if database_override is not None
             else ((parsed.path.lstrip("/") if parsed and parsed.path else None)
-                  or os.environ.get("TIDB2_NAME")
+                  or os.environ.get(target + "_NAME")
                   or "")
         )
 
@@ -151,20 +160,24 @@ def target_configured(target: str, *, require_database=True) -> bool:
 
 def target_candidates(preferred=None, *, allow_failover=None) -> list[str]:
     selected = selected_target()
-    first = str(preferred or ("TIDB2" if selected == "TIDB2" else "TIDB1")).strip().upper()
-    if first not in _TARGETS:
-        first = "TIDB1"
     if allow_failover is None:
         allow_failover = failover_enabled() or selected == "AUTO"
-    result = [first]
+    # Pinned mode cannot be redirected by a previously cached writer hint.
+    if selected not in (*_TARGETS, "AUTO") or not allow_failover:
+        return [preferred_target()]
+    first = str(preferred or preferred_target()).strip().upper()
+    if first not in _TARGETS:
+        raise ValueError("invalid legacy failover target")
     second = other_target(first)
-    if allow_failover and second not in result and target_configured(second):
-        result.append(second)
-    return result
+    return [first, second] if target_configured(second) else [first]
 
 
 def pymysql_kwargs(target: str, *, database_override=None, require_database=True,
                     connect_timeout=10, read_timeout=10, write_timeout=10) -> dict:
+    # G acceptance: reject an inactive slot before credentials or sockets.
+    if str(os.getenv("ORDER_RECOVERY_ISOLATED", "")).strip().lower() in ("1", "true", "yes", "on"):
+        if selected_target() == "AUTO" or failover_enabled() or mirror_enabled() or target != selected_target():
+            raise ValueError("isolated recovery forbids inactive TiDB connections")
     cfg = target_settings(
         target,
         database_override=database_override,

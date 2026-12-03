@@ -10,6 +10,8 @@ used for card, detail and full-image reads; this module never copies or moves im
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 from services.order_share_links import share_token_hash
 
 from datetime import datetime
@@ -30,7 +32,7 @@ from services.order_b2_metrics import instrument_client
 from services.order_cloud_multi_b2 import PRIMARY, SECONDARY, config_for_backend
 from services.order_share_image_policy import asset_allowed
 
-_ALLOWED_BACKENDS = {PRIMARY, SECONDARY}
+_ALLOWED_BACKENDS = set(slots.operation_backends())
 _CLIENTS = {}
 _CLIENTS_LOCK = threading.Lock()
 
@@ -45,9 +47,7 @@ def _region_from_endpoint(endpoint):
 
 def _cached_client(backend):
     """Return a cached Backblaze S3 client that is forced to AWS SigV4."""
-    backend = str(backend or PRIMARY).strip().lower()
-    if backend not in _ALLOWED_BACKENDS:
-        backend = PRIMARY
+    backend = slots.recorded_backend(backend)
     cfg = config_for_backend(backend, required=True)
     cache_key = (backend, cfg['endpoint'], cfg['key_id'])
     with _CLIENTS_LOCK:
@@ -93,15 +93,8 @@ def _authorized_asset(token, asset_key):
 
 
 def _signed_get(asset, seconds=600):
-    backend = str((asset or {}).get('storage_backend') or PRIMARY).strip().lower()
-    if backend not in _ALLOWED_BACKENDS:
-        backend = PRIMARY
-    # Browser image failures retry this same authenticated share endpoint once
-    # with b2_failover=1. This signs the exact indexed object key on the other
-    # configured B2; it never guesses a key or bypasses share authorization.
-    if has_request_context() and request.args.get('b2_failover') == '1':
-        backend = SECONDARY if backend == PRIMARY else PRIMARY
-        config_for_backend(backend, required=True)
+    backend = slots.recorded_backend((asset or {}).get('storage_backend'),
+        failover=has_request_context() and request.args.get('b2_failover') == '1')
     cdn_url = _cdn_asset_url(dict(asset, storage_backend=backend))
     if cdn_url:
         return cdn_url, backend
