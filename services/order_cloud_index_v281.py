@@ -192,10 +192,13 @@ def _fetch_page(cur, entity, customer_keys, cursor, limit):
         # additive visibility column. The write/setup path owns migrations.
         visibility_expr = ("customer_visible" if check_column_exists(cur, "cloud_assets", "customer_visible")
                            else "TRUE AS customer_visible")
+        thumb_fields = ",".join(
+            field if check_column_exists(cur, "cloud_assets", field) else "NULL AS " + field
+            for field in ("thumb_object_key", "thumb_sha256", "thumb_content_type", "thumb_file_size"))
         sql = (
             "SELECT asset_key,customer_key,order_number,workflow_key,asset_type,sha256,"
             "object_key,storage_backend,content_type,file_size,active,"
-            + visibility_expr + ",updated_at "
+            + visibility_expr + "," + thumb_fields + ",updated_at "
             "FROM cloud_assets WHERE customer_key IN (" + key_placeholders + ")"
             + cursor_clause + " ORDER BY customer_key,asset_key LIMIT ?"
         )
@@ -320,6 +323,10 @@ def order_cloud_sync_orders_index_v281():
                         "storage_backend": str(row.get("storage_backend") or ""),
                         "content_type": str(row.get("content_type") or ""),
                         "file_size": int(row.get("file_size") or 0),
+                        "thumb_object_key": row.get("thumb_object_key"),
+                        "thumb_sha256": row.get("thumb_sha256"),
+                        "thumb_content_type": row.get("thumb_content_type"),
+                        "thumb_file_size": row.get("thumb_file_size"),
                         "active": bool(row.get("active")),
                         "customer_visible": bool(row.get("customer_visible", True)),
                         "public_visible": _asset_customer_visible(row, order, tokens, visibility_by_token),
