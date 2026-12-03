@@ -9,6 +9,8 @@ No image bytes are proxied or copied. Raw share tokens are never stored in this 
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 import threading
 import time
 from html import escape as _html_escape
@@ -183,7 +185,7 @@ def _inject_direct_cover_urls(html, token, space):
 
 def _warm_b2_clients():
     # Client construction is local work only; no object request is made here.
-    for backend in (PRIMARY, SECONDARY):
+    for backend in slots.operation_backends():
         try:
             _media._cached_client(backend)
         except Exception:
