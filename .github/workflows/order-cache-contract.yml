@@ -6,6 +6,9 @@ on:
       - 'tests/test_order_snapshot_publication.py'
       - 'tests/test_order_cache_identity.py'
       - 'tests/test_order_share_policy.py'
+      - 'tests/test_order_manifest_batch.py'
+      - 'tests/test_order_share_html_evidence.py'
+      - 'blueprints/b2_test_bp.py'
       - 'tests/test_order_share_recovery_bundle.py'
       - 'tests/test_order_prepared_recovery_routes.py'
       - 'tests/test_order_recovery_isolation.py'
@@ -24,6 +27,7 @@ on:
       - refactor/order-snapshot-publication
       - refactor/order-share-policy
       - refactor/order-portable-recovery
+      - refactor/order-recovery-integration
 permissions:
   contents: read
 jobs:
@@ -48,3 +52,6 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_explicit_b2_slots.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_prepared_recovery_routes.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_recovery_isolation.py' -v
+      - run: python -m py_compile blueprints/b2_test_bp.py
+      - run: python -m unittest discover -s tests -p 'test_order_manifest_batch.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_share_html_evidence.py' -v
