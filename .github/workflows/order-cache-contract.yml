@@ -7,6 +7,7 @@ on:
       - 'tests/test_order_cache_identity.py'
       - 'tests/test_order_share_policy.py'
       - 'tests/test_order_share_recovery_bundle.py'
+      - 'tests/test_order_prepared_recovery_routes.py'
       - 'tests/test_explicit_tidb_slots.py'
       - 'tests/test_explicit_b2_slots.py'
       - 'b2_targets.py'
@@ -44,3 +45,4 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_explicit_tidb_slots.py' -v
       - run: python -m py_compile b2_targets.py
       - run: python -m unittest discover -s tests -p 'test_explicit_b2_slots.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_prepared_recovery_routes.py' -v
