@@ -1,0 +1,93 @@
+name: ORDER live acceptance 9345998
+on:
+  push:
+    branches:
+      - verify/order-live-9345998
+permissions:
+  contents: read
+jobs:
+  read-only-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify actual deployed service without changing business data
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, re, urllib.request, urllib.error, uuid
+          from urllib.parse import urlsplit
+          base = "https://flask-393d.onrender.com"
+          results = []
+          def call(path, data=None, headers=None):
+              h = {"User-Agent":"ORDER-Live-Acceptance-9345998", "Cache-Control":"no-cache"}
+              h.update(headers or {})
+              payload = None if data is None else json.dumps(data).encode()
+              if payload is not None: h["Content-Type"] = "application/json"
+              req = urllib.request.Request(base+path, data=payload, headers=h, method="GET" if data is None else "POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as r:
+                      if urlsplit(r.url).hostname != urlsplit(base).hostname:
+                          raise RuntimeError("unexpected redirect host")
+                      return r.status, dict(r.headers.items()), r.read(1048577)
+              except urllib.error.HTTPError as e:
+                  with e:
+                      return e.code, dict(e.headers.items()), e.read(1048577)
+          def verify(name, test):
+              try:
+                  details = test()
+                  results.append((name,True))
+                  print("PASS", name, details, flush=True)
+              except Exception as e:
+                  results.append((name,False))
+                  print("FAIL", name, type(e).__name__, str(e)[:140] if isinstance(e,AssertionError) else "", flush=True)
+          def ping():
+              status,h,b=call("/ping")
+              assert status==200 and b.strip()==b"OK", f"HTTP {status}"
+              return "HTTP 200 OK"
+          def login():
+              status,h,b=call("/login")
+              assert status==200 and len(b)>100, f"HTTP {status}"
+              return "HTTP 200"
+          def missing_share():
+              nonce=uuid.uuid4().hex
+              status,h,b=call("/share/acceptance-invalid-"+uuid.uuid4().hex,
+                  headers={"X-Order-Audit-Version":"1","X-Order-Audit-Nonce":nonce})
+              h={k.lower():v for k,v in h.items()}
+              assert status in (403,404,410), f"HTTP {status}"
+              assert "x-order-audit-html-sha256" not in h, "invalid share returned success evidence"
+              return f"HTTP {status}, no success proof"
+          def manifest():
+              key="__ORDER_ACCEPTANCE_"+uuid.uuid4().hex+"__"
+              status,h,b=call("/api/order-cloud/customer/manifest", {"snapshot_customers":[key]})
+              assert status==200, f"HTTP {status}"
+              obj=json.loads(b); r=obj.get("result",{})
+              assert obj.get("ok") is True and r.get("snapshot_batch_version")==1, "batch contract missing"
+              target=r.get("tidb_workflow_target","")
+              assert re.fullmatch(r"TIDB[1-9][0-9]{0,8}",target), "target missing"
+              rows=r.get("snapshot_batch")
+              assert isinstance(rows,list) and len(rows)==1, "batch row missing"
+              row=rows[0]
+              assert row.get("customer_key")==key and row.get("tidb_workflow_target")==target, "identity mismatch"
+              assert row.get("snapshot_order_numbers")==[] and row.get("snapshot_card_keys")==[], "empty not proven"
+              return f"HTTP 200, target={target}, batch=1, confirmed empty synthetic customer"
+          def unauthorized(path):
+              status,h,b=call(path,{})
+              assert status in (401,403), f"HTTP {status}"
+              return f"HTTP {status}, access denied"
+          def b2health():
+              status,h,b=call("/api/order-cloud/assets/backend-health")
+              assert status==200, f"HTTP {status}"
+              obj=json.loads(b); r=obj.get("result",{})
+              selected=r.get("selected","")
+              assert obj.get("ok") is True and re.fullmatch(r"b2_(primary|secondary|[0-9]+)",selected), "no readable selected backend"
+              return f"HTTP 200, readable={selected}"
+          verify("public ping",ping)
+          verify("login page",login)
+          verify("invalid share denies success evidence",missing_share)
+          verify("live TiDB batch manifest",manifest)
+          verify("index requires repair authorization",lambda:unauthorized("/api/order-cloud/sync/orders-index"))
+          verify("recovery export requires repair authorization",lambda:unauthorized("/api/order-cloud/sync/recovery/export"))
+          verify("single normal backend-health request",b2health)
+          print("LIVE_ACCEPTANCE",sum(ok for _,ok in results),"/",len(results),flush=True)
+          if not all(ok for _,ok in results): raise SystemExit(1)
+          PY
