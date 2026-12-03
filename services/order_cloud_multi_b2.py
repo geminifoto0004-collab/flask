@@ -9,6 +9,8 @@ migrated to b2_primary and existing primary configuration continues to work unch
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 import os
 import threading
 
@@ -21,7 +23,7 @@ from services import order_cloud_asset_service as asset_service
 
 PRIMARY = 'b2_primary'
 SECONDARY = 'b2_secondary'
-_ALLOWED = {PRIMARY, SECONDARY}
+_ALLOWED = set(slots.operation_backends())
 _STORAGE_BACKEND_SCHEMA_READY = False
 _STORAGE_BACKEND_SCHEMA_LOCK = threading.Lock()
 
@@ -35,30 +37,7 @@ def _env_first(*names):
 
 
 def config_for_backend(backend, required=True):
-    backend = str(backend or PRIMARY).strip().lower()
-    if backend not in _ALLOWED:
-        backend = PRIMARY
-    if backend == SECONDARY:
-        cfg = {
-            'backend': SECONDARY,
-            'key_id': _env_first('B2_SECONDARY_KEY_ID', 'B2_2_KEY_ID'),
-            'application_key': _env_first('B2_SECONDARY_APPLICATION_KEY', 'B2_2_APPLICATION_KEY'),
-            'bucket_name': _env_first('B2_SECONDARY_BUCKET_NAME', 'B2_2_BUCKET_NAME'),
-            'endpoint': _env_first('B2_SECONDARY_ENDPOINT', 'B2_2_ENDPOINT').rstrip('/'),
-        }
-    else:
-        cfg = {
-            'backend': PRIMARY,
-            'key_id': _env_first('B2_KEY_ID'),
-            'application_key': _env_first('B2_APPLICATION_KEY'),
-            'bucket_name': _env_first('B2_BUCKET_NAME'),
-            'endpoint': _env_first('B2_ENDPOINT').rstrip('/'),
-        }
-    if required:
-        missing = [k for k in ('key_id', 'application_key', 'bucket_name', 'endpoint') if not cfg[k]]
-        if missing:
-            raise RuntimeError(f'Missing {backend} configuration: ' + ', '.join(missing))
-    return cfg
+    return slots.config(backend, required=required)
 
 
 def backend_ready(backend):
@@ -78,23 +57,17 @@ def client_for_backend(backend):
 
 
 def preferred_backend():
-    value = (os.environ.get('ORDER_B2_PREFERRED_BACKEND') or PRIMARY).strip().lower()
-    if value not in _ALLOWED:
-        value = PRIMARY
-    if value == SECONDARY and not backend_ready(SECONDARY):
+    value = slots.selected_backend()
+    if not slots.active_only() and value == SECONDARY and not backend_ready(SECONDARY):
         return PRIMARY
     return value
 
 
 def _backend_order(prefer=None):
-    first = str(prefer or preferred_backend()).strip().lower()
-    if first not in _ALLOWED:
-        first = PRIMARY
-    second = SECONDARY if first == PRIMARY else PRIMARY
-    order = [first]
-    if backend_ready(second):
-        order.append(second)
-    return order
+    if slots.active_only():
+        return [slots.selected_backend()]
+    first = slots.recorded_backend(prefer or preferred_backend())
+    return [first] + [b for b in slots.operation_backends() if b != first and backend_ready(b)]
 
 
 def put_to_backend(backend, object_key, data, content_type, metadata=None, cache_control=None):
@@ -262,15 +235,14 @@ def storage_backend_for_sha(sha256_hex):
         row = cur.fetchone()
         data = get_row_dict(row, cur) if row else None
         backend = str((data or {}).get('storage_backend') or PRIMARY).strip().lower()
-        return backend if backend in _ALLOWED else PRIMARY
+        return slots.recorded_backend(backend) if data else slots.new_write_backend()
     finally:
         conn.close()
 
 
 def presigned_get_for_asset(asset, seconds=900, object_key=None):
     backend = str((asset or {}).get('storage_backend') or PRIMARY).strip().lower()
-    if backend not in _ALLOWED:
-        backend = PRIMARY
+    backend = slots.recorded_backend(backend)
     cfg = config_for_backend(backend, required=True)
     key = object_key or asset['object_key']
     return client_for_backend(backend).generate_presigned_url(
