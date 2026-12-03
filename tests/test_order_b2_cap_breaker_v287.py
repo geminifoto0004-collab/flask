@@ -29,6 +29,9 @@ class ClientError(Exception):
 
 
 def _function(path, name, globals_dict):
+    # Load the actual canonical registry used by production functions.
+    import b2_targets
+    globals_dict.setdefault("slots", b2_targets)
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     # The production import is equivalent to this fake dependency in offline tests.

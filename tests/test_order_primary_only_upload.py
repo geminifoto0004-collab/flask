@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[1] / "services"
 P, S = "b2_primary", "b2_secondary"
 
 def load(file, names, scope):
+    # Load the actual canonical registry used by production functions.
+    import b2_targets
+    scope.setdefault("slots", b2_targets)
     tree = ast.parse((ROOT / file).read_text(encoding="utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     assert len(nodes) == len(names)

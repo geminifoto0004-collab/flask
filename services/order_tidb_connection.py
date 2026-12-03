@@ -20,6 +20,7 @@ from tidb_targets import (
     selected_target,
     target_candidates,
     target_configured,
+    valid_target,
 )
 
 _DB_NAME = (os.environ.get('ORDER_TIDB_DATABASE') or 'order_tracking').strip()
@@ -72,8 +73,8 @@ def _connect_target(target, database=None):
 def ensure_order_database(target=None):
     """Create the isolated ORDER logical database once per target/process."""
     target = str(target or preferred_target()).strip().upper()
-    if target not in {'TIDB1', 'TIDB2'}:
-        raise ValueError('target must be TIDB1 or TIDB2')
+    if not valid_target(target):
+        raise ValueError('invalid TiDB target')
     if target in _database_ready:
         return _DB_NAME
 
@@ -97,8 +98,8 @@ def ensure_order_database(target=None):
 def get_order_tidb_connection_for_target(target):
     """Connect to one exact ORDER TiDB target without failover or mirroring."""
     target = str(target or '').strip().upper()
-    if target not in {'TIDB1', 'TIDB2'}:
-        raise ValueError('target must be TIDB1 or TIDB2')
+    if not valid_target(target):
+        raise ValueError('invalid TiDB target')
     ensure_order_database(target)
     conn = _connect_target(target, database=_DB_NAME)
     try:
@@ -110,9 +111,9 @@ def get_order_tidb_connection_for_target(target):
 
 def _select_active_connection():
     import tidb_integrity as integrity
-    preferred = integrity.preferred('order', preferred_target())
-    errors = []
     allow = failover_enabled() or selected_target() == 'AUTO'
+    preferred = integrity.preferred('order', preferred_target()) if allow else preferred_target()
+    errors = []
     for target in target_candidates(preferred, allow_failover=allow):
         if not target_configured(target, require_database=False):
             continue
@@ -287,9 +288,10 @@ class _DualOrderConnection:
 def get_order_tidb_connection():
     """Return selected ORDER connection; writes are mirrored to the other TiDB."""
     active, active_target = _select_active_connection()
-    mirror_target = other_target(active_target)
-    if mirror_enabled() and target_configured(mirror_target, require_database=False):
-        return _DualOrderConnection(active, active_target, mirror_target)
+    if mirror_enabled():
+        mirror_target = other_target(active_target)
+        if target_configured(mirror_target, require_database=False):
+            return _DualOrderConnection(active, active_target, mirror_target)
     try:
         active.active_target = active_target
     except Exception:

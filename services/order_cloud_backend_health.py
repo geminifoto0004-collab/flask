@@ -6,6 +6,8 @@ returns only health/status metadata; no credential, bucket name or signed URL is
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 from flask import jsonify, request
 
 from blueprints.b2_test_bp import b2_test_bp, _order_cloud_auth_source
@@ -34,30 +36,21 @@ def order_cloud_backend_health():
     if auth_error:
         return auth_error
 
-    # A one-click repair sync can request both configured backends. This runs at
-    # most one Class-B HEAD per bucket and never lists or scans objects.
     probe_both = str(request.args.get('all') or '').strip() == '1'
-    force = probe_both
-    primary = probe_backend_class_b(PRIMARY, force=force)
-    if probe_both:
-        secondary = probe_backend_class_b(SECONDARY, force=force)
-        selected = PRIMARY if primary.get('class_b_ok') else (
-            SECONDARY if secondary.get('class_b_ok') else None)
-        ok = bool(selected)
-    elif primary.get('class_b_ok'):
-        selected = PRIMARY
-        secondary = {'backend': SECONDARY, 'configured': None, 'class_b_ok': None, 'status': 'not_checked'}
-        ok = True
-    else:
-        secondary = probe_backend_class_b(SECONDARY, force=False)
-        selected = SECONDARY if secondary.get('class_b_ok') else None
-        ok = bool(selected)
-
-    result = {
-        'selected': selected,
-        'primary': _public_health(primary),
-        'secondary': _public_health(secondary),
-    }
+    states = {}
+    selected = None
+    for backend in slots.operation_backends():
+        if selected and not probe_both:
+            break
+        states[backend] = probe_backend_class_b(backend, force=probe_both)
+        if not selected and states[backend].get('class_b_ok'):
+            selected = backend
+    ok = bool(selected)
+    result = {'selected': selected,
+        'primary': _public_health(states.get(PRIMARY, {'backend': PRIMARY, 'status': 'not_checked'})),
+        'secondary': _public_health(states.get(SECONDARY, {'backend': SECONDARY, 'status': 'not_checked'})),
+        'backends': {backend: _public_health(item) for backend, item in states.items()},
+        'active_only': slots.active_only()}
     if ok:
         return jsonify({'ok': True, 'result': result})
 

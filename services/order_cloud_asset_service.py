@@ -4,6 +4,7 @@ Supports both legacy Render-proxy uploads and direct PC -> B2 presigned PUT uplo
 Metadata remains in TiDB and public reads stay protected by the share-token route.
 """
 
+import b2_targets as slots
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -28,7 +29,7 @@ ALLOWED_IMAGE_TYPES = {
     "image/webp": ".webp",
 }
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
-BACKENDS = ("b2_primary", "b2_secondary")
+BACKENDS = slots.operation_backends()
 
 # Process-local audit cooldown; never affects customer image reads.
 _AUDIT_CAP_LOCK = threading.Lock()
@@ -47,34 +48,11 @@ def _audit_mark_cap(backend):
 
 
 def _backend_config(name="b2_primary", required=False):
-    name = str(name or "b2_primary").strip().lower()
-    if name not in BACKENDS:
-        raise ValueError("invalid storage_backend")
-    prefix = "B2" if name == "b2_primary" else "B2_SECONDARY"
-    cfg = {
-        "name": name,
-        "key_id": (os.environ.get(prefix + "_KEY_ID") or "").strip(),
-        "application_key": (os.environ.get(prefix + "_APPLICATION_KEY") or "").strip(),
-        "bucket_name": (os.environ.get(prefix + "_BUCKET_NAME") or "").strip(),
-        "endpoint": (os.environ.get(prefix + "_ENDPOINT") or "").strip().rstrip("/"),
-    }
-    missing = [
-        key for key, value in (
-            (prefix + "_KEY_ID", cfg["key_id"]),
-            (prefix + "_APPLICATION_KEY", cfg["application_key"]),
-            (prefix + "_BUCKET_NAME", cfg["bucket_name"]),
-            (prefix + "_ENDPOINT", cfg["endpoint"]),
-        ) if not value
-    ]
-    cfg["configured"] = not bool(missing)
-    cfg["missing"] = missing
-    if required and missing:
-        raise RuntimeError("Missing B2 configuration: " + ", ".join(missing))
-    return cfg
+    return slots.config(name, required=required)
 
 
 def _b2_config():
-    return _backend_config("b2_primary", required=True)
+    return _backend_config(slots.new_write_backend(), required=True)
 
 
 def _b2_client(cfg=None):
@@ -545,8 +523,9 @@ def set_asset_visibility_batch(customer_key, items, expected_target):
     expected_target = str(expected_target or "").strip().upper()
     if not customer_key:
         raise ValueError("customer_key is required")
-    if expected_target not in {"TIDB1", "TIDB2"}:
-        raise ValueError("target must be TIDB1 or TIDB2")
+    from tidb_targets import valid_target
+    if not valid_target(expected_target):
+        raise ValueError("invalid TiDB target")
     if not isinstance(items, list) or not items or len(items) > 1000:
         raise ValueError("items must contain 1..1000 asset visibility updates")
     updates = {}
@@ -628,29 +607,18 @@ def _health_one(backend):
 
 
 def backend_health(force=False):
-    primary = _health_one("b2_primary")
-    secondary = _health_one("b2_secondary")
-    selected = ""
-    if primary.get("status") == "ok":
-        selected = "b2_primary"
-    elif secondary.get("status") == "ok":
-        selected = "b2_secondary"
-    return {
-        "selected": selected,
-        "primary": primary,
-        "secondary": secondary,
-    }
+    states = {backend: _health_one(backend) for backend in slots.operation_backends()}
+    selected = next((backend for backend, state in states.items() if state.get("status") == "ok"), "")
+    return {"selected": selected,
+            "primary": states.get(slots.PRIMARY, {"status": "inactive"}),
+            "secondary": states.get(slots.SECONDARY, {"status": "inactive"}),
+            "backends": states, "active_only": slots.active_only()}
 
 
 def _select_backend(avoid_backend=""):
-    # New writes never fail over. Existing object discovery remains dual-backend.
-    cfg = _backend_config("b2_primary", required=False)
-    if not cfg.get("configured"):
-        raise RuntimeError("Primary B2 is not configured; new image upload deferred")
-    return "b2_primary", {
-        "primary": {"status": "not_probed"},
-        "secondary": {"status": "not_probed"},
-    }
+    backend = slots.new_write_backend()
+    _backend_config(backend, required=True)
+    return backend, {"primary": {"status": "not_probed"}, "secondary": {"status": "not_probed"}}
 
 
 def direct_presign(order_number, workflow_key, sha256_hex, content_type, file_size,
@@ -666,12 +634,12 @@ def direct_presign(order_number, workflow_key, sha256_hex, content_type, file_si
 
     # Reuse an object from either readable backend before creating a new upload.
     health = backend_health(force=True)
-    ordered = ["b2_primary", "b2_secondary"]
+    ordered = list(slots.operation_backends())
     if str(avoid_backend or "").strip().lower() in BACKENDS:
         avoided = str(avoid_backend).strip().lower()
         ordered = [x for x in ordered if x != avoided] + [avoided]
     for backend in ordered:
-        h = health["primary"] if backend == "b2_primary" else health["secondary"]
+        h = health["backends"].get(backend, {})
         if h.get("status") != "ok":
             continue
         info = _head_backend_object(backend, object_key)
@@ -1058,8 +1026,7 @@ def get_asset(asset_key):
 
 
 def _asset_backend(asset):
-    backend = str((asset or {}).get("storage_backend") or "b2_primary").strip().lower()
-    return backend if backend in BACKENDS else "b2_primary"
+    return slots.recorded_backend((asset or {}).get("storage_backend"))
 
 
 def read_private_asset(asset):
@@ -1139,7 +1106,7 @@ def wan_storage_summary(customer_keys):
                    WHERE customer_key=? AND active=TRUE GROUP BY storage_backend""",
                 (key,),
             )
-            counts = {"b2_primary": 0, "b2_secondary": 0}
+            counts = {backend: 0 for backend in (*slots.LEGACY, *slots.operation_backends())}
             for row in cur.fetchall():
                 item = _safe_row(row, cur) or {}
                 backend = str(item.get("storage_backend") or "b2_primary").lower()
@@ -1534,6 +1501,7 @@ def ensure_order_owners_fast_batch(orders, source_site=None, *, expected_target=
         conn.close()
     confirmed = [str(row["order_number"]).strip() for row in orders]
     return {"count": len(confirmed), "orders": confirmed, "customer_keys": sorted(customers),
+            **({"target": expected_target} if expected_target is not None else {}),
             "timeline_items": total_timeline, "fast": True, "written": written}
 
 

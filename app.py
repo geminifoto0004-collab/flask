@@ -59,6 +59,12 @@ app.register_blueprint(container_excel_bp)
 app.register_blueprint(container_bp)
 app.register_blueprint(b2_test_bp)
 
+
+@app.route('/api/order-cloud/sync/recovery/export', methods=['POST'])
+def order_share_recovery_export():
+    from services.order_share_recovery_bundle import export_response
+    return export_response()
+
 # 註冊郵件代理 Blueprint（PythonAnywhere 端使用，可選）
 # 如果要在 PythonAnywhere 上使用代理功能，取消下面的註釋
 app.register_blueprint(email_proxy_bp)

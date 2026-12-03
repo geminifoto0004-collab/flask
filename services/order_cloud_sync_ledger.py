@@ -22,7 +22,6 @@ from blueprints.b2_test_bp import b2_test_bp, _order_cloud_auth_source
 
 _LOCK = threading.RLock()
 _SITES = ("COMPANY", "HOME")
-_TARGETS = ("TIDB1", "TIDB2", "GLOBAL")
 _KINDS = ("MEDIA", "AUDIT", "SCOPE", "STATUS")
 _HEX = re.compile(r"^[a-f0-9]{64}$")
 
@@ -42,7 +41,8 @@ def _storage():
     # Do not probe TiDB here. The checkpoint must stay readable when TiDB1
     # exhausts RU, even if the active target has not yet been switched.
     from services.order_cloud_asset_service import _backend_client
-    return _backend_client("b2_primary")
+    from b2_targets import new_write_backend
+    return _backend_client(new_write_backend())
 
 
 def _read(kind, target, site):
@@ -123,7 +123,13 @@ def order_cloud_sync_checkpoints():
     try:
         payload = (request.get_json(silent=True) or {}) if request.method == "POST" else request.args
         kind = _check(payload.get("kind"), _KINDS, "kind").lower()
-        target = _check(payload.get("target"), _TARGETS, "target")
+        from tidb_targets import valid_target, selected_target
+        target = str(payload.get("target") or "").strip().upper()
+        if target != "GLOBAL" and not valid_target(target):
+            raise ValueError("invalid target")
+        selected = selected_target()
+        if selected not in ("TIDB1", "TIDB2", "AUTO") and target not in ("GLOBAL", selected):
+            raise ValueError("inactive target")
         if request.method == "GET":
             return jsonify({"ok": True, "result": {
                 "entries": _merge(kind, target), "target": target, "kind": kind,
