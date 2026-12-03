@@ -118,4 +118,38 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError): m.seal(s,KEY,NS)
 
 
+    def test_prepared_policy_keeps_revocations_and_signing_identity(self):
+        import copy
+        dest=copy.deepcopy(self.state);dest["source_target"]="TIDB3"
+        dest["tables"]["cloud_share_tokens"][0]["access_count"]=99
+        proof=m.recovery_proof(dest,backup=self.state)
+        self.assertTrue(proof["backup_verified"])
+        self.assertEqual(proof["policy_sha256"],m.policy_digest(self.state))
+        self.assertEqual(m.recovery_proof(dest,expected_digest=proof["policy_sha256"])["policy_sha256"],proof["policy_sha256"])
+        for table,field,value in [("cloud_share_tokens","status","revoked"),
+                                  ("cloud_share_tokens","show_images",1),
+                                  ("cloud_share_order_visibility","show_logistics",1),
+                                  ("cloud_share_link_keys","signing_key","f"*64)]:
+            bad=copy.deepcopy(dest);bad["tables"][table][0][field]=value
+            with self.assertRaises(ValueError): m.recovery_proof(bad,backup=self.state)
+            with self.assertRaises(ValueError): m.recovery_proof(bad,expected_digest=proof["policy_sha256"])
+
+    def test_policy_proof_same_target_and_missing_rows_refused(self):
+        import copy
+        with self.assertRaises(ValueError): m.recovery_proof(self.state,backup=self.state)
+        dest=copy.deepcopy(self.state);dest["source_target"]="TIDB3"
+        dest["tables"]["cloud_share_tokens"].pop()
+        with self.assertRaises(ValueError): m.recovery_proof(dest,backup=self.state)
+
+    def test_active_roster_digest_matches_exact_projected_policy(self):
+        import hashlib
+        expected=[{"share_id":"a"*64,"customer_key":"CUSTOMER","expires_at_epoch":0,
+                   "is_permanent":True,"history_scope":"current","show_images":False,
+                   "show_workflow_images":True,"show_pdf_pages":True,
+                   "order_visibility":{"O1":{"show_order":True,"show_images":None,
+                                               "show_workflow_images":False,"show_logistics":False}}}]
+        digest=hashlib.sha256(json.dumps(expected,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        self.assertEqual(m.active_roster_digest(self.state),(digest,1))
+
+
 if __name__=="__main__": unittest.main()
