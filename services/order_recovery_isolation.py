@@ -32,6 +32,8 @@ def isolation_proof(target, backend):
             raise ValueError("inactive database settings present")
         if re.fullmatch(r"B2(?:_SECONDARY|_[1-9][0-9]*)?_(KEY_ID|APPLICATION_KEY|BUCKET_NAME|ENDPOINT)", name) and name not in allowed_b2:
             raise ValueError("inactive storage settings present")
+    if str(os.getenv("ORDER_CDN_BASE_URL") or "").strip():
+        raise ValueError("disable legacy CDN for isolated acceptance")
     db = target_settings(target)
     cfg = slots.config(backend, required=True)
     if not db["configured"]:
