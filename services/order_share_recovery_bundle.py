@@ -9,7 +9,7 @@ import json
 import os
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 FORMAT = "order-share-recovery-1"
@@ -188,6 +188,50 @@ def restore_empty(conn, cursor, row_dict, bundle, key, namespace, *,
     return {"target": target, "restored_share_rows": len(state["tables"]["cloud_share_tokens"])}
 
 
+def policy_digest(state):
+    """Stable policy/key proof; exclude access telemetry, not revocations."""
+    tables = {}
+    for table, rows in state["tables"].items():
+        normalized = [
+            {k: (int(v) if k in FLAGS and v is not None else v)
+             for k, v in row.items() if k not in ("access_count", "last_accessed_at")}
+            for row in rows
+        ]
+        tables[table] = sorted(normalized, key=_canonical)
+    return hashlib.sha256(_canonical(tables)).hexdigest()
+
+
+def active_roster_digest(state):
+    """Bind the exported snapshot to the WEB roster consumed by B."""
+    rows = []
+    for row in state["tables"]["cloud_share_tokens"]:
+        if row["status"] != "active":
+            continue
+        expiry = row["expires_at"]
+        if expiry:
+            dt = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt.timestamp() <= state["captured_at"]:
+                continue
+        rows.append([row["token_hash"], row["customer_key"]])
+    return hashlib.sha256(_canonical(sorted(rows))).hexdigest(), len(rows)
+
+
+def recovery_proof(state, *, backup=None, expected_digest=None):
+    digest = policy_digest(state)
+    if backup is not None:
+        if backup["source_target"] == state["source_target"]:
+            raise ValueError("recovery backup must originate from a different target")
+        if policy_digest(backup) != digest:
+            raise ValueError("restored share policy differs from encrypted backup")
+    if expected_digest is not None and expected_digest != digest:
+        raise ValueError("share policy changed during recovery")
+    roster_hash, count = active_roster_digest(state)
+    return {"version": 1, "policy_sha256": digest, "active_roster_sha256": roster_hash,
+            "active_links": count, "backup_verified": backup is not None}
+
+
 def export_response():
     """Existing repair authorization + dedicated encryption key, no raw values in response."""
     import hmac
@@ -205,16 +249,52 @@ def export_response():
         return jsonify({"ok": False, "error": "recovery authorization required"}), 401
     try:
         key, namespace = _settings()
+        from tidb_targets import selected_target, failover_enabled, mirror_enabled, valid_target
+        import b2_targets as slots
+        if request.content_length is not None and request.content_length > 12 * 1024 * 1024:
+            return jsonify({"ok": False, "error": "recovery request too large"}), 413
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not set(payload).issubset(
+            {"expected_target", "expected_backend", "verify_bundle", "expected_policy_sha256"}
+        ):
+            return jsonify({"ok": False, "error": "invalid recovery request"}), 400
+        expected = payload.get("expected_target")
+        backend = payload.get("expected_backend")
+        verify_bundle = payload.get("verify_bundle")
+        expected_digest = payload.get("expected_policy_sha256")
+        if "verify_bundle" in payload or "expected_policy_sha256" in payload:
+            if (not valid_target(expected) or selected_target() != expected
+                    or failover_enabled() or mirror_enabled() or not slots.active_only()
+                    or slots.selected_backend() != backend):
+                return jsonify({"ok": False, "error": "recovery requires pinned TiDB and B2"}), 409
+            slots.config(backend, required=True)
+            if ("verify_bundle" in payload) == ("expected_policy_sha256" in payload):
+                return jsonify({"ok": False, "error": "invalid recovery proof mode"}), 400
+            if "verify_bundle" in payload and not isinstance(verify_bundle, dict):
+                return jsonify({"ok": False, "error": "invalid recovery bundle"}), 400
+            if "expected_policy_sha256" in payload and not HEX.fullmatch(str(expected_digest or "")):
+                return jsonify({"ok": False, "error": "invalid recovery policy digest"}), 400
         conn = get_db_connection()
         try:
             state = read_state(conn, get_cursor, get_row_dict, namespace)
         finally:
             conn.close()
-        bundle = seal(state, key, namespace)
-        result = {"bundle": bundle, "source_target": state["source_target"],
-                  "captured_at": state["captured_at"],
+        if expected and state["source_target"] != expected:
+            return jsonify({"ok": False, "error": "recovery target changed"}), 409
+        try:
+            backup = unseal(verify_bundle, key, namespace) if verify_bundle is not None else None
+            proof = recovery_proof(state, backup=backup, expected_digest=expected_digest)
+        except Exception:
+            return jsonify({"ok": False, "error": "recovery policy unconfirmed"}), 409
+        proof.update(target=state["source_target"], backend=slots.selected_backend(),
+                     active_only=slots.active_only(),
+                     pinned=not failover_enabled() and not mirror_enabled())
+        result = {"source_target": state["source_target"], "captured_at": state["captured_at"],
                   "share_rows": len(state["tables"]["cloud_share_tokens"]),
-                  "visibility_rows": len(state["tables"]["cloud_share_order_visibility"])}
+                  "visibility_rows": len(state["tables"]["cloud_share_order_visibility"]),
+                  "proof": proof}
+        if expected_digest is None:
+            result["bundle"] = seal(state, key, namespace)
         response = jsonify({"ok": True, "result": result})
         response.headers["Cache-Control"] = "private, no-store"
         return response
