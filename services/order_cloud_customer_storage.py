@@ -10,6 +10,8 @@ Rules enforced here:
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 import hashlib
 import threading
 
@@ -343,6 +345,9 @@ def _existing_result(row, customer_backend, upload_mode, extra=None):
 
 @b2_test_bp.before_app_request
 def _customer_pinned_direct_upload():
+    # Explicit single-slot recovery uses the same canonical signer as batches.
+    if slots.active_only():
+        return None
     path = request.path or ""
     if request.method != "POST" or path not in {
         "/api/order-cloud/assets/direct-presign",
