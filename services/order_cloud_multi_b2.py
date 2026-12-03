@@ -130,8 +130,7 @@ def upsert_asset_metadata_multi(order_number, workflow_key, sha256_hex, object_k
                                 storage_backend=PRIMARY):
     _ensure_storage_backend_column()
     storage_backend = str(storage_backend or PRIMARY).strip().lower()
-    if storage_backend not in _ALLOWED:
-        storage_backend = PRIMARY
+    storage_backend = slots.recorded_backend(storage_backend)
 
     conn = get_db_connection()
     cur = get_cursor(conn)
