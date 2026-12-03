@@ -238,7 +238,7 @@ def _delete_order_exact(cur, order_number):
     return deleted
 
 
-def sync_logistics_batch(items, source_site=None):
+def sync_logistics_batch(items, source_site=None, *, expected_target=None):
     """Update only the public logistics list for existing cloud ORDER rows.
 
     Logistics changes must stay lightweight: do not replay workflows/timelines or
@@ -259,6 +259,9 @@ def sync_logistics_batch(items, source_site=None):
     customers = set()
     updated = 0
     try:
+        target = str(getattr(conn, 'active_target', '') or '')
+        if expected_target is not None and target != expected_target:
+            raise ValueError('TiDB target changed before logistics write')
         for raw in items:
             if not isinstance(raw, dict):
                 raise ValueError("each logistics item must be an object")
@@ -310,6 +313,7 @@ def sync_logistics_batch(items, source_site=None):
 
         conn.commit()
         return {
+            "target": target,
             "count": len(accepted),
             "updated": updated,
             "orders": accepted,
