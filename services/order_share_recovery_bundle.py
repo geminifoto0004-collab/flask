@@ -267,7 +267,10 @@ def export_response():
         import b2_targets as slots
         if request.content_length is not None and request.content_length > 12 * 1024 * 1024:
             return jsonify({"ok": False, "error": "recovery request too large"}), 413
-        payload = request.get_json(silent=True)
+        raw = request.stream.read(12 * 1024 * 1024 + 1)
+        if len(raw) > 12 * 1024 * 1024:
+            return jsonify({"ok": False, "error": "recovery request too large"}), 413
+        payload = json.loads(raw)
         if not isinstance(payload, dict) or not set(payload).issubset(
             {"expected_target", "expected_backend", "verify_bundle", "expected_policy_sha256"}
         ):
@@ -288,6 +291,10 @@ def export_response():
                 return jsonify({"ok": False, "error": "invalid recovery bundle"}), 400
             if "expected_policy_sha256" in payload and not HEX.fullmatch(str(expected_digest or "")):
                 return jsonify({"ok": False, "error": "invalid recovery policy digest"}), 400
+        try:
+            backup = unseal(verify_bundle, key, namespace) if verify_bundle is not None else None
+        except Exception:
+            return jsonify({"ok": False, "error": "recovery backup unconfirmed"}), 409
         conn = get_db_connection()
         try:
             state = read_state(conn, get_cursor, get_row_dict, namespace)
@@ -296,7 +303,6 @@ def export_response():
         if expected and state["source_target"] != expected:
             return jsonify({"ok": False, "error": "recovery target changed"}), 409
         try:
-            backup = unseal(verify_bundle, key, namespace) if verify_bundle is not None else None
             proof = recovery_proof(state, backup=backup, expected_digest=expected_digest)
         except Exception:
             return jsonify({"ok": False, "error": "recovery policy unconfirmed"}), 409
