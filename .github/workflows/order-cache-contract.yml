@@ -7,6 +7,10 @@ on:
       - 'tests/test_order_cache_identity.py'
       - 'tests/test_order_share_policy.py'
       - 'tests/test_order_share_recovery_bundle.py'
+      - 'tests/test_explicit_tidb_slots.py'
+      - 'tidb_targets.py'
+      - 'database.py'
+      - 'config.py'
       - 'order_share_recovery_tool.py'
       - 'app.py'
       - 'tests/test_order_read_ownership.py'
@@ -34,3 +38,5 @@ jobs:
       - run: python -m pip install cryptography
       - run: python -m py_compile app.py order_share_recovery_tool.py
       - run: python -m unittest discover -s tests -p 'test_order_share_recovery_bundle.py' -v
+      - run: python -m py_compile tidb_targets.py database.py config.py
+      - run: python -m unittest discover -s tests -p 'test_explicit_tidb_slots.py' -v
