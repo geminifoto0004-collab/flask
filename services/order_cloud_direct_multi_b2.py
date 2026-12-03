@@ -12,6 +12,8 @@ generate both locally and PUT both directly PC -> B2; Render never sees their by
 """
 from __future__ import annotations
 
+import b2_targets as slots
+
 import hashlib
 import re
 import threading
@@ -41,7 +43,7 @@ from services.order_cloud_multi_b2 import (
 )
 from services.order_cloud_multi_b2_auto import select_readable_backend
 
-_ALLOWED_BACKENDS = {PRIMARY, SECONDARY}
+_ALLOWED_BACKENDS = set(slots.operation_backends())
 _NEW_IMAGE_MAX_BYTES = 1_000_000
 _LEGACY_MAX_BYTES = 15 * 1024 * 1024
 _CLIENTS = {}
@@ -159,7 +161,7 @@ def _b2_existing_object(object_keys, expected_size=0):
 
     checked = 0
     errors = []
-    for backend in (PRIMARY, SECONDARY):
+    for backend in slots.operation_backends():
         if not backend_ready(backend):
             continue
         cfg = config_for_backend(backend, required=True)
@@ -267,10 +269,10 @@ def _upsert_registered_asset(order_number, customer_key, workflow_key, sha256_he
 
 
 def _choose_upload_backend(avoid_backend=''):
-    """New images go to Primary only. No B2 read preflight or cross-bucket retry."""
-    if not backend_ready(PRIMARY):
-        raise RuntimeError('Primary B2 is not configured; new image upload deferred')
-    return PRIMARY, {'selected': PRIMARY, 'mode': 'primary_only_new_images'}
+    backend = slots.new_write_backend()
+    if not backend_ready(backend):
+        raise RuntimeError('Selected B2 is not configured; new image upload deferred')
+    return backend, {'selected': backend, 'mode': 'active_only' if slots.active_only() else 'primary_only_new_images'}
 
 
 def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_backend=None,
@@ -376,7 +378,9 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
             # remains the normal path for ordinary publishes.
             from services.order_cloud_customer_storage import stable_object_key, find_customer_sha_asset
             physical = find_customer_sha_asset(customer_key, asset_sha256)
-            if physical and physical.get('object_key'):
+            if physical and physical.get('object_key') and (
+                not slots.active_only() or physical.get('storage_backend') == slots.selected_backend()
+            ):
                 linked = _upsert_registered_asset(
                     order_number, customer_key, workflow_key, asset_sha256,
                     physical['object_key'], physical.get('content_type') or content_type,
@@ -400,7 +404,7 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
                      object_key, _object_key(asset_sha256, content_type)), file_size,
                 )
             except RuntimeError as exc:
-                if asset_service._is_class_b_cap_exceeded(exc.__cause__):
+                if slots.active_only() or asset_service._is_class_b_cap_exceeded(exc.__cause__):
                     # Class B 403 means UNKNOWN, not missing: a new presigned PUT
                     # could overwrite an object whose TiDB metadata is temporarily
                     # unavailable. Defer this item and preserve all existing data.
