@@ -1,0 +1,224 @@
+"""Portable encrypted ORDER share identity/policy backup, independent of B2.
+
+The export is read-only. The restore function is intentionally offline-only,
+not a web route, and never merges an older backup into a live share roster.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import time
+from datetime import date, datetime
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+FORMAT = "order-share-recovery-1"
+MAX_BYTES = 8 * 1024 * 1024
+MAX_ROWS = 50000
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+TARGET = re.compile(r"TIDB[1-9][0-9]{0,8}\Z")
+TABLES = {
+    "cloud_share_tokens": (
+        "token_hash", "customer_key", "mode", "status", "source_site",
+        "history_scope", "status_filter_mode", "include_cancelled", "created_at",
+        "expires_at", "show_pdf_pages", "allow_report_pdf_download", "show_images",
+        "show_workflow_images", "access_count", "last_accessed_at",
+    ),
+    "cloud_share_order_visibility": (
+        "token_hash", "order_number", "show_order", "show_images",
+        "show_workflow_images", "show_logistics", "updated_at",
+    ),
+    "cloud_share_link_keys": ("key_id", "signing_key"),
+}
+FLAGS = {"include_cancelled", "show_pdf_pages", "allow_report_pdf_download",
+         "show_images", "show_workflow_images", "show_order", "show_logistics"}
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _scalar(value):
+    if isinstance(value, (date, datetime)):
+        return value.isoformat(sep=" ") if isinstance(value, datetime) else value.isoformat()
+    if value is None or type(value) in (str, int, bool):
+        return value
+    raise ValueError("unsupported recovery field type")
+
+
+def _settings():
+    key = os.getenv("ORDER_RECOVERY_BUNDLE_KEY", "").strip().lower()
+    namespace = os.getenv("ORDER_RECOVERY_NAMESPACE", "").strip()
+    if not HEX.fullmatch(key) or len(set(key)) < 8 or not re.fullmatch(r"[A-Za-z0-9_.-]{8,80}", namespace):
+        raise ValueError("dedicated recovery key and namespace required")
+    return bytes.fromhex(key), namespace
+
+
+def _read_rows(conn, cursor, row_dict, table, columns):
+    cur = cursor(conn)
+    cur.execute("SELECT * FROM " + table + " LIMIT " + str(MAX_ROWS + 1))
+    # Unknown schema must not silently drop a future permission field.
+    actual = {str(item[0]) for item in cur.description}
+    if actual != set(columns):
+        raise ValueError("recovery schema differs: " + table)
+    rows = cur.fetchall()
+    if len(rows) > MAX_ROWS:
+        raise ValueError("recovery row limit exceeded")
+    return [{k: _scalar(row_dict(row, cur)[k]) for k in columns} for row in rows]
+
+
+def validate_state(state, namespace):
+    if not isinstance(state, dict) or state.get("format") != FORMAT or state.get("namespace") != namespace:
+        raise ValueError("recovery identity mismatch")
+    if not TARGET.fullmatch(str(state.get("source_target") or "")):
+        raise ValueError("recovery source target unknown")
+    if type(state.get("captured_at")) is not int or state["captured_at"] <= 0:
+        raise ValueError("recovery capture time invalid")
+    tables = state.get("tables")
+    if not isinstance(tables, dict) or set(tables) != set(TABLES):
+        raise ValueError("recovery tables incomplete")
+    for table, columns in TABLES.items():
+        rows = tables[table]
+        if not isinstance(rows, list) or len(rows) > MAX_ROWS:
+            raise ValueError("recovery rows invalid")
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != set(columns):
+                raise ValueError("recovery columns incomplete")
+            for k, v in row.items():
+                _scalar(v)
+                if k in FLAGS and v is not None and (type(v) not in (bool, int) or v not in (0, 1)):
+                    raise ValueError("recovery permission invalid")
+    shares = tables["cloud_share_tokens"]
+    ids = set()
+    for row in shares:
+        sid = row["token_hash"]
+        if not isinstance(sid, str) or not HEX.fullmatch(sid) or sid in ids:
+            raise ValueError("recovery share identity invalid")
+        if not isinstance(row["customer_key"], str) or not row["customer_key"].strip():
+            raise ValueError("recovery customer identity invalid")
+        if row["status"] not in ("active", "revoked", "expired"):
+            raise ValueError("recovery share status unknown")
+        if any(row[k] is None for k in FLAGS.intersection(row)):
+            raise ValueError("recovery global permission missing")
+        ids.add(sid)
+    pairs = set()
+    for row in tables["cloud_share_order_visibility"]:
+        pair = (row["token_hash"], row["order_number"])
+        if pair[0] not in ids or not isinstance(pair[1], str) or not pair[1].strip() or pair in pairs or row["show_order"] is None:
+            raise ValueError("recovery order visibility identity invalid")
+        pairs.add(pair)
+    keys = tables["cloud_share_link_keys"]
+    if len(keys) != 1 or keys[0]["key_id"] != 1 or not HEX.fullmatch(str(keys[0]["signing_key"] or "")):
+        raise ValueError("original share signing identity missing")
+    return state
+
+
+def seal(state, key, namespace):
+    validate_state(state, namespace)
+    payload = _canonical(state)
+    if len(payload) > MAX_BYTES:
+        raise ValueError("recovery bundle too large")
+    nonce = os.urandom(12)
+    encrypted = nonce + AESGCM(key).encrypt(nonce, payload, FORMAT.encode())
+    return {"format": FORMAT, "ciphertext": base64.b64encode(encrypted).decode("ascii"),
+            "sha256": hashlib.sha256(encrypted).hexdigest()}
+
+
+def unseal(bundle, key, namespace):
+    if not isinstance(bundle, dict) or bundle.get("format") != FORMAT:
+        raise ValueError("recovery format invalid")
+    encoded = bundle.get("ciphertext")
+    if not isinstance(encoded, str) or len(encoded) > (MAX_BYTES + 28) * 2:
+        raise ValueError("recovery bundle size invalid")
+    encrypted = base64.b64decode(encoded, validate=True)
+    if len(encrypted) < 29 or len(encrypted) > MAX_BYTES + 28 or hashlib.sha256(encrypted).hexdigest() != bundle.get("sha256"):
+        raise ValueError("recovery bundle integrity invalid")
+    payload = AESGCM(key).decrypt(encrypted[:12], encrypted[12:], FORMAT.encode())
+    return validate_state(json.loads(payload), namespace)
+
+
+def read_state(conn, cursor, row_dict, namespace, *, now=None):
+    target = str(getattr(conn, "active_target", "") or "")
+    if not TARGET.fullmatch(target):
+        raise ValueError("recovery source target unknown")
+    # Require one consistent transaction across tokens, overrides and key.
+    conn.rollback()
+    cur = cursor(conn)
+    cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    cur.execute("START TRANSACTION")
+    try:
+        tables = {table: _read_rows(conn, cursor, row_dict, table, columns)
+                  for table, columns in TABLES.items()}
+        return validate_state({"format": FORMAT, "namespace": namespace,
+                               "source_target": target, "captured_at": int(time.time() if now is None else now),
+                               "tables": tables}, namespace)
+    finally:
+        conn.rollback()
+
+
+def restore_empty(conn, cursor, row_dict, bundle, key, namespace, *,
+                  expected_target, confirmed_sha256, offline_confirmed=False, now=None):
+    """Offline operator tool ONLY. All checks precede inserts; rollback on failure."""
+    if offline_confirmed is not True or confirmed_sha256 != bundle.get("sha256"):
+        raise ValueError("explicit offline recovery confirmation required")
+    state = unseal(bundle, key, namespace)
+    target = str(getattr(conn, "active_target", "") or "")
+    if not TARGET.fullmatch(target) or target != expected_target or target == state["source_target"]:
+        raise ValueError("restore requires a different, explicitly selected target")
+    age = int(time.time() if now is None else now) - state["captured_at"]
+    if not 0 <= age <= 600:
+        raise ValueError("backup is stale; no automatic restoration of possibly revoked links")
+    try:
+        for table, columns in TABLES.items():
+            if _read_rows(conn, cursor, row_dict, table, columns):
+                raise ValueError("restore destination is not empty: " + table)
+        cur = cursor(conn)
+        for table in ("cloud_share_tokens", "cloud_share_order_visibility", "cloud_share_link_keys"):
+            columns = TABLES[table]
+            rows = state["tables"][table]
+            if rows:
+                cur.executemany("INSERT INTO " + table + " (" + ",".join(columns) + ") VALUES (" +
+                                ",".join("?" for _ in columns) + ")",
+                                [tuple(row[k] for k in columns) for row in rows])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"target": target, "restored_share_rows": len(state["tables"]["cloud_share_tokens"])}
+
+
+def export_response():
+    """Existing repair authorization + dedicated encryption key, no raw values in response."""
+    import hmac
+    from flask import jsonify, request
+    from blueprints.b2_test_bp import _order_cloud_auth_source
+    from services.order_desktop_grant import authorized
+    from database import get_db_connection, get_cursor, get_row_dict
+    _, error = _order_cloud_auth_source()
+    if error:
+        return error
+    configured = os.getenv("ORDER_SYNC_CHECKPOINT_KEY", "").strip()
+    supplied = request.headers.get("X-Order-Checkpoint-Key", "")
+    if not (authorized("replicas:verify-repair") or
+            (len(configured) >= 24 and hmac.compare_digest(configured, supplied))):
+        return jsonify({"ok": False, "error": "recovery authorization required"}), 401
+    try:
+        key, namespace = _settings()
+        conn = get_db_connection()
+        try:
+            state = read_state(conn, get_cursor, get_row_dict, namespace)
+        finally:
+            conn.close()
+        bundle = seal(state, key, namespace)
+        result = {"bundle": bundle, "source_target": state["source_target"],
+                  "captured_at": state["captured_at"],
+                  "share_rows": len(state["tables"]["cloud_share_tokens"]),
+                  "visibility_rows": len(state["tables"]["cloud_share_order_visibility"])}
+        response = jsonify({"ok": True, "result": result})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except Exception as exc:
+        # Avoid logging DB values, key, ciphertext or bearer credentials.
+        print("[ORDER] recovery export unavailable:", type(exc).__name__)
+        return jsonify({"ok": False, "error": "recovery export unavailable"}), 503
