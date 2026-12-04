@@ -352,7 +352,11 @@ BOT_LIMIT = 64 * 1024
 
 
 def bot_backup_enabled():
-    return os.getenv("ORDER_SHARE_BOT_B2_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("ORDER_SHARE_BOT_B2_ENABLED", "").strip().lower() in ("1", "true", "yes", "on", "seed")
+
+
+def bot_backup_seed_mode():
+    return os.getenv("ORDER_SHARE_BOT_B2_ENABLED", "").strip().lower() == "seed"
 
 
 def _bot_record(row):
@@ -515,10 +519,12 @@ def recover_order_bot(conn):
     # In isolated mode the selected bucket must already contain the backup.
     missing = [s for s in stores if s[3] is None]
     if missing:
+        require(current is None or _same_bot(current, saved), "bot_backup_seed_registration_conflict")
         require(not failures and not slots.active_only(), "bot_backup_replica_unconfirmed")
         for name, client, bucket, _ in missing:
             _bot_write(client, bucket, saved)
     if not _same_bot(current, saved):
+        require(not bot_backup_seed_mode(), "bot_backup_seed_registration_conflict")
         require(current is None or (not failures and not slots.active_only()),
                 "bot_backup_existing_registration_unconfirmed")
         _project_bot(conn, saved, current)
