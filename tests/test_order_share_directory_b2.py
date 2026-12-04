@@ -212,3 +212,155 @@ class PreflightTests(unittest.TestCase):
             self.assertIn("no-store", response.headers["Cache-Control"])
             self.assertEqual(response.json["result"], {"ready": False})
             report.assert_called_once()
+
+
+class BotRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        import sqlite3
+        import sys
+        import types
+        from unittest.mock import patch
+        class Conn(sqlite3.Connection):
+            pass
+        self.db = sqlite3.connect(":memory:", factory=Conn)
+        self.db.active_target = "TIDB1"
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE automation_telegram_bots (" +
+                        ", ".join(k + (" TEXT PRIMARY KEY" if k == "bot_key" else
+                                      " INTEGER" if k in ("enabled", "is_default") else " TEXT")
+                                  for k in d.BOT_FIELDS) + ")")
+        self.row = dict(zip(d.BOT_FIELDS, (
+            "orders", "Order links", "ORDER_SHARES", d.BOT_USERNAME,
+            d.cipher(KEY, legacy=True).encrypt(b"test-only-token").decode(),
+            "oken", "test-only-webhook", 1, 1, "2026-01-01", "2026-01-02")))
+        database = types.ModuleType("database")
+        database.get_cursor = lambda c: c.cursor()
+        slots = types.ModuleType("b2_targets")
+        self.isolated = False
+        slots.active_only = lambda: self.isolated
+        self.mods = patch.dict(sys.modules, {"database": database, "b2_targets": slots})
+        self.mods.start()
+        self.addCleanup(self.mods.stop)
+        self.env = patch.dict(os.environ, {"AUTOMATION_MASTER_KEY": KEY.decode(),
+                 "ORDER_SHARE_BOT_B2_ENABLED": "1", "ORDER_SHARE_BOT_B2_SEED_TARGET": "TIDB1"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.b1, self.b2 = FakeB2(), FakeB2()
+        self.stores = [("b2_primary", self.b1, "one", None), ("b2_secondary", self.b2, "two", None)]
+        self.mock_stores = patch.object(d, "_bot_stores", side_effect=lambda: iter(self.stores))
+        self.mock_stores.start()
+        self.addCleanup(self.mock_stores.stop)
+
+    def insert(self, row):
+        self.db.execute("INSERT INTO automation_telegram_bots VALUES (" +
+                        ",".join("?" for _ in d.BOT_FIELDS) + ")",
+                        tuple(row[k] for k in d.BOT_FIELDS))
+        self.db.commit()
+
+    def seed(self):
+        self.insert(self.row)
+        return d.recover_order_bot(self.db)
+
+    def empty_target(self):
+        self.db.execute("DELETE FROM automation_telegram_bots")
+        self.db.commit()
+        self.db.active_target = "TIDB3"
+
+    def test_seed_both_and_restore_without_old_database(self):
+        self.assertEqual(self.seed()["initialized"], ["b2_primary", "b2_secondary"])
+        self.assertNotIn(b"test-only-token", self.b1.data)
+        self.assertNotIn(b"test-only-webhook", self.b1.data)
+        self.empty_target()
+        self.isolated = True
+        self.stores = [self.stores[1]]
+        self.assertEqual(d.recover_order_bot(self.db)["state"], "restored")
+        self.assertEqual(d.read_order_bot_registration(self.db), self.row)
+        self.assertEqual(self.b1.puts, 1)
+        self.assertEqual(self.b2.puts, 1)
+
+    def test_missing_other_bucket_allows_restore_with_verified_backup(self):
+        self.seed()
+        self.empty_target()
+        self.stores[0] = ("b2_primary", None, None, "unavailable")
+        result = d.recover_order_bot(self.db)
+        self.assertEqual(result["state"], "restored")
+        self.assertEqual(result["unconfirmed"], ["b2_primary"])
+
+    def test_no_backup_on_new_target_must_not_seed(self):
+        self.db.active_target = "TIDB3"
+        self.insert(self.row)
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_not_initialized"):
+            d.recover_order_bot(self.db)
+        self.assertEqual(self.b1.puts + self.b2.puts, 0)
+
+    def test_revocation_and_rotation_published_and_restored(self):
+        self.seed()
+        previous = d.read_order_bot_registration(self.db)
+        encrypted = d.cipher(KEY, legacy=True).encrypt(b"rotated-secret").decode()
+        self.db.execute("UPDATE automation_telegram_bots SET enabled=0, token_encrypted=?, token_last4=?",
+                        (encrypted, "cret"))
+        d.publish_order_bot_change(self.db, previous)
+        self.db.commit()
+        self.empty_target()
+        d.recover_order_bot(self.db)
+        restored = d.read_order_bot_registration(self.db)
+        self.assertEqual(restored["enabled"], 0)
+        self.assertEqual(restored["token_encrypted"], encrypted)
+
+    def test_conflicting_replicas_refuse_to_restore(self):
+        self.seed()
+        other = dict(self.row, enabled=0)
+        d._bot_write(self.b2, "two", other)
+        self.empty_target()
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_replica_conflict"):
+            d.recover_order_bot(self.db)
+        self.assertIsNone(d.read_order_bot_registration(self.db))
+
+    def test_stale_existing_target_not_overwritten_when_degraded(self):
+        self.seed()
+        self.db.execute("UPDATE automation_telegram_bots SET enabled=0")
+        self.db.commit()
+        self.stores[0] = ("b2_primary", None, None, "unavailable")
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_existing_registration_unconfirmed"):
+            d.recover_order_bot(self.db)
+        self.assertEqual(d.read_order_bot_registration(self.db)["enabled"], 0)
+
+    def test_update_refuses_degraded_replication(self):
+        self.seed()
+        previous = d.read_order_bot_registration(self.db)
+        self.db.execute("UPDATE automation_telegram_bots SET enabled=0")
+        self.stores[0] = ("b2_primary", None, None, "unavailable")
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_replication_unconfirmed"):
+            d.publish_order_bot_change(self.db, previous)
+        self.db.rollback()
+        self.assertEqual(d.read_order_bot_registration(self.db)["enabled"], 1)
+        self.assertEqual(d._bot_read(self.b2, "two")["enabled"], 1)
+
+    def test_seed_mode_never_overwrites_source(self):
+        import os
+        from unittest.mock import patch
+        self.seed()
+        self.db.execute("UPDATE automation_telegram_bots SET enabled=0")
+        self.db.commit()
+        with patch.dict(os.environ, {"ORDER_SHARE_BOT_B2_ENABLED": "seed"}):
+            with self.assertRaisesRegex(d.DirectoryError, "bot_backup_seed_registration_conflict"):
+                d.recover_order_bot(self.db)
+        self.assertEqual(d.read_order_bot_registration(self.db)["enabled"], 0)
+
+    def test_public_bucket_rejected(self):
+        self.b1.public = True
+        self.insert(self.row)
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_bucket_not_private"):
+            d.recover_order_bot(self.db)
+        self.assertEqual(self.b1.puts, 0)
+
+    def test_read_error_not_missing(self):
+        def forbidden(**kw):
+            raise S3Error(403, "AccessDenied")
+        self.b1.get_object = forbidden
+        self.insert(self.row)
+        with self.assertRaisesRegex(d.DirectoryError, "bot_backup_seed_requires_all_backends"):
+            d.recover_order_bot(self.db)
+        self.assertEqual(self.b2.puts, 0)
