@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'services/order_share_directory_b2.py'
+      - 'blueprints/automation_hub/storage.py'
       - 'tests/test_order_share_directory_b2.py'
       - 'services/order_share_admin_runtime_patch.py'
       - '.github/workflows/order-share-directory-b2-ci.yml'
@@ -20,5 +21,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install cryptography flask
-      - run: python -m py_compile services/order_share_admin_runtime_patch.py services/order_share_directory_b2.py tests/test_order_share_directory_b2.py
+      - run: python -m py_compile blueprints/automation_hub/storage.py services/order_share_admin_runtime_patch.py services/order_share_directory_b2.py tests/test_order_share_directory_b2.py
       - run: python -m unittest discover -s tests -p 'test_order_share_directory_b2.py' -v
