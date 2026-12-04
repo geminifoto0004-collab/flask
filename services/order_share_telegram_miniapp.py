@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -21,6 +22,7 @@ miniapp_bp = Blueprint("order_share_telegram_miniapp", __name__)
 _TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates" / "order_share_telegram"
 _MAX_INIT_DATA_AGE = 3600
 _BOT_USERNAME = "xingwangorderlinkbot"
+_LOG = logging.getLogger(__name__)
 
 
 def _bot():
@@ -106,10 +108,16 @@ def directory():
         return jsonify(ok=False, error="invalid_request"), 400
     raw = data.get("initData")
     if not access.configured():
+        _LOG.warning("ORDER Telegram directory: staff group not configured")
         return jsonify(ok=False, error="not_available"), 503
 
-    bot = _bot()
+    try:
+        bot = _bot()
+    except Exception:
+        _LOG.warning("ORDER Telegram directory: bot registration unreadable")
+        return jsonify(ok=False, error="not_available"), 503
     if not bot or not bot.get("token") or not bot.get("enabled"):
+        _LOG.warning("ORDER Telegram directory: active bot registration missing")
         return jsonify(ok=False, error="not_available"), 503
     user_id = validate_init_data(raw, bot["token"])
     if user_id is None:
@@ -130,5 +138,6 @@ def directory():
         ]
     except Exception:
         # Do not log URL tokens, group membership or raw Telegram initData.
+        _LOG.warning("ORDER Telegram directory: active share lookup or signing failed")
         return jsonify(ok=False, error="temporarily_unavailable"), 503
     return jsonify(ok=True, items=items, count=len(items))
