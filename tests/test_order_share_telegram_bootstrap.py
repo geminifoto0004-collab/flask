@@ -5,7 +5,17 @@ import unittest
 from types import ModuleType
 from unittest.mock import Mock, patch
 
-from services.order_share_telegram_bootstrap import bootstrap, _COLUMNS
+import importlib.util
+from pathlib import Path
+
+# Load the isolated module without importing unrelated services/Pillow.
+spec = importlib.util.spec_from_file_location(
+    "telegram_bootstrap_under_test",
+    Path(__file__).resolve().parents[1] / "services" / "order_share_telegram_bootstrap.py",
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+bootstrap, _COLUMNS = module.bootstrap, module._COLUMNS
 
 
 class Connection(sqlite3.Connection):
