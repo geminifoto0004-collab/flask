@@ -43,6 +43,9 @@ def ensure_schema():
             """.format(id_type=get_id_type())
         )
         conn.commit()
+        # Explicit setup only; no fallback lookup on ordinary requests.
+        from services.order_share_telegram_bootstrap import bootstrap_if_requested
+        bootstrap_if_requested(conn)
         _SCHEMA_READY = True
     finally:
         conn.close()
