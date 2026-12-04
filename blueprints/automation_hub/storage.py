@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import os
 import logging
 import threading
 import time
@@ -12,7 +13,7 @@ from database import get_db_connection, get_cursor, get_id_type, get_lastrowid
 from .crypto import decrypt_secret, encrypt_secret
 
 _SCHEMA_READY = set()
-_ORDER_READY = set()
+_ORDER_READY = {}
 _ORDER_RETRY_AT = {}
 _SETUP_LOCK = threading.RLock()
 _LOG = logging.getLogger(__name__)
@@ -83,14 +84,15 @@ def _order_ready(conn):
         return True
     target = _target(conn)
     with _SETUP_LOCK:
-        if target in _ORDER_READY:
+        if time.monotonic() < _ORDER_READY.get(target, 0):
             return True
         if time.monotonic() < _ORDER_RETRY_AT.get(target, 0):
             return False
         try:
             result = recover_order_bot(conn)
             _LOG.warning("ORDER Telegram B2 recovery: %s", result)
-            _ORDER_READY.add(target)
+            conn.rollback()
+            _ORDER_READY[target] = time.monotonic() + (60 if result['unconfirmed'] else 3600)
             _ORDER_RETRY_AT.pop(target, None)
             return True
         except Exception as exc:
@@ -103,6 +105,15 @@ def _order_ready(conn):
             return False
 
 
+def _order_available(conn):
+    if _order_ready(conn):
+        return True
+    # During an explicit seed-only rollout, preserve the known working source.
+    # Never authorize an unverified different target or silently downgrade edits.
+    from services.order_share_directory_b2 import bot_backup_seed_mode
+    return bot_backup_seed_mode() and _target(conn) == os.getenv("ORDER_SHARE_BOT_B2_SEED_TARGET", "").strip().upper()
+
+
 def _require_order_ready(conn):
     if not _order_ready(conn):
         raise RuntimeError("ORDER Telegram B2 registration not verified")
@@ -113,7 +124,14 @@ def _previous_order(conn, affected):
     if not affected or not bot_backup_enabled():
         return None
     _require_order_ready(conn)
-    return read_order_bot_registration(conn)
+    # Serialize actual registration changes with a row lock on the selected DB.
+    cur = get_cursor(conn)
+    cur.execute("SELECT bot_key FROM automation_telegram_bots WHERE plugin_key=? FOR UPDATE", ("ORDER_SHARES",))
+    cur.fetchall()
+    previous = read_order_bot_registration(conn)
+    if previous is None:
+        raise RuntimeError("ORDER Telegram registration not verified")
+    return previous
 
 
 def _commit_order_change(conn, previous):
@@ -132,7 +150,7 @@ def _commit_order_change(conn, previous):
         raise
     with _SETUP_LOCK:
         _ORDER_READY.clear()
-        _ORDER_READY.add(_target(conn))
+        _ORDER_READY[_target(conn)] = time.monotonic() + 3600
         _ORDER_RETRY_AT.clear()
 
 
@@ -146,7 +164,7 @@ def list_bots():
     conn = _open()
     cur = get_cursor(conn)
     try:
-        order_ready = _order_ready(conn)
+        order_ready = _order_available(conn)
         cur.execute(
             """
             SELECT id, bot_key, display_name, plugin_key, bot_username,
@@ -166,7 +184,7 @@ def get_bot_by_key(bot_key: str, with_token: bool = False):
     conn = _open()
     cur = get_cursor(conn)
     try:
-        order_ready = _order_ready(conn)
+        order_ready = _order_available(conn)
         cur.execute(
             """
             SELECT id, bot_key, display_name, plugin_key, bot_username,
@@ -193,7 +211,7 @@ def get_bot_by_id(bot_id: int, with_token: bool = False):
     conn = _open()
     cur = get_cursor(conn)
     try:
-        order_ready = _order_ready(conn)
+        order_ready = _order_available(conn)
         cur.execute(
             """
             SELECT id, bot_key, display_name, plugin_key, bot_username,
@@ -220,7 +238,7 @@ def get_active_bot_for_plugin(plugin_key: str, with_token: bool = True):
     conn = _open()
     cur = get_cursor(conn)
     try:
-        order_ready = _order_ready(conn)
+        order_ready = _order_available(conn)
         cur.execute(
             """
             SELECT id, bot_key, display_name, plugin_key, bot_username,
