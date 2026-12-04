@@ -339,3 +339,222 @@ def preflight_report():
     result["ready"] = (result["catalog"] == "compatible"
                        and result["b2"] == "private_ready_for_initialization")
     return result
+
+
+# The Telegram registration is independently recoverable from the full share
+# policy bundle. Never publish a partial share catalogue as authorization.
+BOT_OBJECT = "order-cloud/share-directory/v1/order-bot.enc"
+BOT_FIELDS = ("bot_key", "display_name", "plugin_key", "bot_username",
+              "token_encrypted", "token_last4", "webhook_secret", "enabled",
+              "is_default", "created_at", "updated_at")
+BOT_USERNAME = "xingwangorderlinkbot"
+BOT_LIMIT = 64 * 1024
+
+
+def bot_backup_enabled():
+    return os.getenv("ORDER_SHARE_BOT_B2_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _bot_record(row):
+    """Validate encrypted registration, including a disabled bot; no raw secrets in logs."""
+    require(isinstance(row, dict) and set(row) == set(BOT_FIELDS), "bot_backup_invalid_fields")
+    require(row["plugin_key"] == "ORDER_SHARES" and
+            str(row["bot_username"] or "").lower() == BOT_USERNAME, "bot_backup_invalid_identity")
+    require(bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]", str(row["bot_key"] or ""))),
+            "bot_backup_invalid_key")
+    require(row["enabled"] in (0, 1) and row["is_default"] in (0, 1), "bot_backup_invalid_status")
+    require(all(isinstance(row[k], str) and row[k] for k in
+                ("display_name", "token_encrypted", "webhook_secret", "created_at", "updated_at")),
+            "bot_backup_invalid_registration")
+    try:
+        token = cipher(master_key(), legacy=True).decrypt(row["token_encrypted"].encode("ascii")).decode()
+    except Exception:
+        raise DirectoryError("bot_backup_token_invalid") from None
+    require(bool(token) and row["token_last4"] == token[-4:], "bot_backup_token_invalid")
+    return dict(row)
+
+
+def _bot_semantic(row):
+    # Test timestamps and re-encryption randomness are not configuration edits.
+    result = {k: row[k] for k in BOT_FIELDS if k not in ("updated_at", "created_at", "token_encrypted")}
+    result["token"] = cipher(master_key(), legacy=True).decrypt(row["token_encrypted"].encode("ascii"))
+    return result
+
+
+def _same_bot(a, b):
+    return a is not None and b is not None and _bot_semantic(a) == _bot_semantic(b)
+
+
+def _bot_cipher():
+    return cipher(b"order-bot-backup:v1\x00" + master_key())
+
+
+def _bot_read(client, bucket):
+    try:
+        obj = client.get_object(Bucket=bucket, Key=BOT_OBJECT)
+    except Exception as exc:
+        info = getattr(exc, "response", {}) or {}
+        if (info.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404
+                and info.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound")):
+            return None
+        raise DirectoryError("bot_backup_read_failed") from None
+    body = obj["Body"]
+    try:
+        raw = body.read(BOT_LIMIT + 1)
+    finally:
+        body.close()
+    require(len(raw) <= BOT_LIMIT, "bot_backup_size")
+    try:
+        data = json.loads(_bot_cipher().decrypt(raw))
+        require(data.get("version") == 1, "bot_backup_version")
+        return _bot_record(data["registration"])
+    except DirectoryError:
+        raise
+    except Exception:
+        raise DirectoryError("bot_backup_decrypt_failed") from None
+
+
+def _bot_write(client, bucket, row):
+    # Same private-bucket requirement as the original directory bootstrap.
+    try:
+        grants = client.get_bucket_acl(Bucket=bucket)["Grants"]
+        require(isinstance(grants, list) and bool(grants) and
+                all(g.get("Grantee", {}).get("Type") == "CanonicalUser" for g in grants),
+                "bot_backup_bucket_not_private")
+        payload = json.dumps({"version": 1, "registration": _bot_record(row)},
+                             sort_keys=True, separators=(",", ":")).encode()
+        encrypted = _bot_cipher().encrypt(payload)
+        require(len(encrypted) <= BOT_LIMIT, "bot_backup_size")
+        client.put_object(Bucket=bucket, Key=BOT_OBJECT, Body=encrypted,
+                          ContentType="application/octet-stream")
+        require(_same_bot(_bot_read(client, bucket), row), "bot_backup_readback_mismatch")
+    except DirectoryError:
+        raise
+    except Exception:
+        raise DirectoryError("bot_backup_write_failed") from None
+
+
+def _bot_stores():
+    """Reuse canonical slot routing; never touch inactive slots in isolated mode."""
+    import b2_targets as slots
+    from services.order_cloud_asset_service import _backend_client
+    for name in slots.operation_backends():
+        if not slots.config(name).get("configured"):
+            continue
+        try:
+            client, cfg = _backend_client(name)
+            yield name, client, cfg["bucket_name"], None
+        except Exception:
+            yield name, None, None, "bot_backup_backend_unavailable"
+
+
+def _bot_snapshot():
+    stores, failures = [], []
+    for name, client, bucket, error in _bot_stores():
+        if error:
+            failures.append(name)
+            continue
+        try:
+            stores.append((name, client, bucket, _bot_read(client, bucket)))
+        except Exception:
+            failures.append(name)
+    require(bool(stores), "bot_backup_no_readable_backend")
+    rows = [s[3] for s in stores if s[3] is not None]
+    require(not rows or all(_same_bot(rows[0], r) for r in rows), "bot_backup_replica_conflict")
+    return stores, failures, rows[0] if rows else None
+
+
+def read_order_bot_registration(conn):
+    from database import get_cursor
+    cur = get_cursor(conn)
+    cur.execute("SELECT " + ", ".join(BOT_FIELDS) +
+                " FROM automation_telegram_bots WHERE plugin_key=? AND LOWER(bot_username)=? LIMIT 2",
+                ("ORDER_SHARES", BOT_USERNAME))
+    rows = cur.fetchall() or []
+    require(len(rows) <= 1, "bot_backup_registration_ambiguous")
+    return _bot_record(dict(rows[0])) if rows else None
+
+
+def _project_bot(conn, row, previous):
+    from database import get_cursor
+    cur = get_cursor(conn)
+    if previous is not None:
+        require(previous["bot_key"] == row["bot_key"], "bot_backup_registration_conflict")
+        fields = tuple(k for k in BOT_FIELDS if k not in ("bot_key", "created_at"))
+        cur.execute("UPDATE automation_telegram_bots SET " +
+                    ", ".join(k + "=?" for k in fields) + " WHERE bot_key=? AND plugin_key=?",
+                    tuple(row[k] for k in fields) + (row["bot_key"], "ORDER_SHARES"))
+    else:
+        cur.execute("SELECT bot_key FROM automation_telegram_bots WHERE bot_key=?", (row["bot_key"],))
+        require(not cur.fetchone(), "bot_backup_registration_conflict")
+        cur.execute("INSERT INTO automation_telegram_bots (" + ", ".join(BOT_FIELDS) +
+                    ") VALUES (" + ", ".join("?" for _ in BOT_FIELDS) + ")",
+                    tuple(row[k] for k in BOT_FIELDS))
+    require(_same_bot(read_order_bot_registration(conn), row), "bot_backup_projection_mismatch")
+    conn.commit()
+
+
+def recover_order_bot(conn):
+    """Recover a selected database from independently encrypted B2 registration.
+
+    A missing object is not a network error. Existing replicas must agree.
+    A pre-existing conflicting database row is never overwritten from a
+    degraded/partially readable set of replicas.
+    """
+    import b2_targets as slots
+    current = read_order_bot_registration(conn)
+    stores, failures, saved = _bot_snapshot()
+    target = str(getattr(conn, "active_target", "") or "")
+    if saved is None:
+        require(not failures and not slots.active_only(), "bot_backup_seed_requires_all_backends")
+        require(target and target == os.getenv("ORDER_SHARE_BOT_B2_SEED_TARGET", "").strip().upper(),
+                "bot_backup_not_initialized")
+        require(current is not None, "bot_backup_seed_registration_missing")
+        saved = current
+    # Fill only truly missing replica objects, never overwrite a conflict.
+    # In isolated mode the selected bucket must already contain the backup.
+    missing = [s for s in stores if s[3] is None]
+    if missing:
+        require(not failures and not slots.active_only(), "bot_backup_replica_unconfirmed")
+        for name, client, bucket, _ in missing:
+            _bot_write(client, bucket, saved)
+    if not _same_bot(current, saved):
+        require(current is None or (not failures and not slots.active_only()),
+                "bot_backup_existing_registration_unconfirmed")
+        _project_bot(conn, saved, current)
+        state = "restored"
+    else:
+        state = "verified"
+    return {"state": state, "target": target, "backends": [s[0] for s in stores],
+            "unconfirmed": failures, "initialized": [s[0] for s in missing]}
+
+
+def publish_order_bot_change(conn, previous):
+    """Before committing an admin change, verify every configured backup replica.
+
+    If a write is partial, attempt to restore the previous encrypted record;
+    on any conflict, the next recovery fails closed. No silent failover edits.
+    """
+    import b2_targets as slots
+    require(not slots.active_only(), "bot_backup_edits_require_replication")
+    current = read_order_bot_registration(conn)
+    require(current is not None and previous is not None and
+            current["bot_key"] == previous["bot_key"], "bot_backup_registration_conflict")
+    stores, failures, saved = _bot_snapshot()
+    require(not failures and saved is not None and all(s[3] is not None for s in stores),
+            "bot_backup_replication_unconfirmed")
+    require(_same_bot(saved, previous), "bot_backup_previous_registration_conflict")
+    if _same_bot(current, previous):
+        return
+    attempted = []
+    try:
+        for name, client, bucket, _ in stores:
+            attempted.append((client, bucket))
+            _bot_write(client, bucket, current)
+    except Exception:
+        for client, bucket in attempted:
+            try:
+                _bot_write(client, bucket, previous)
+            except Exception:
+                pass
+        raise DirectoryError("bot_backup_update_unconfirmed") from None
