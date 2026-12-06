@@ -410,8 +410,7 @@ def _snapshot_load_page_data(token):
             bundle = copy.deepcopy(cached_bundle)
             bundle["cache_state"] = "HIT"
             _record_load_path("snapshot-memory-hit")
-            _record_load_path("snapshot-policy-same-connection")
-    return share, bundle, None
+            return share, bundle, None
 
     token_hash = share_token_hash(token)
     try:
@@ -482,6 +481,7 @@ def _snapshot_load_page_data(token):
     hot_bundle = copy.deepcopy(bundle)
     hot_bundle["cache_state"] = "HIT"
     _page._cache_put(_page._space_cache, customer_key, hot_bundle, _page._SPACE_TTL)
+    _record_load_path("snapshot-policy-same-connection")
     return share, bundle, None
 
 
