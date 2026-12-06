@@ -85,6 +85,8 @@ def _cached_signed_thumb_get(asset):
     customer_key = str((asset or {}).get("customer_key") or "").strip()
     with _direct._LOCK:
         _direct._URL_CACHE[key] = (now + 480.0, url, backend, customer_key)
+        while len(_direct._URL_CACHE) > 4096:
+            _direct._URL_CACHE.pop(next(iter(_direct._URL_CACHE)), None)
     return url, backend, False, sign_ms
 
 
