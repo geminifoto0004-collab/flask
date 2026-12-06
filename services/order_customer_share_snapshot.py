@@ -379,8 +379,20 @@ def queue_snapshot_refresh(customer_key, delay=1.5, *, only_if_idle=False):
         return True
 
 
+def _record_load_path(value):
+    # Diagnostic only; snapshot helpers also run outside Flask requests.
+    try:
+        from flask import g, has_request_context
+        if has_request_context():
+            g._order_load_path = value
+    except Exception:
+        pass
+
+
 def _snapshot_load_page_data(token):
     """Public hot/cold path: in-process HIT or one token+snapshot TiDB row."""
+    from services import order_public_share_fast as fast
+
     token = str(token or "").strip()
     if not token:
         return None, None, _page.Response(
@@ -397,17 +409,21 @@ def _snapshot_load_page_data(token):
         if cached_bundle is not None:
             bundle = copy.deepcopy(cached_bundle)
             bundle["cache_state"] = "HIT"
-            return share, bundle, None
+            _record_load_path("snapshot-memory-hit")
+            _record_load_path("snapshot-policy-same-connection")
+    return share, bundle, None
 
     token_hash = share_token_hash(token)
     try:
+        fast._ensure_share_columns()
         conn = get_db_connection()
         cur = get_cursor(conn)
         try:
             cur.execute(
                 f"""SELECT s.token_hash, s.customer_key, s.mode, s.status, s.source_site,
                            s.created_at, s.expires_at, s.history_scope, s.status_filter_mode,
-                           s.show_pdf_pages, s.allow_report_pdf_download, s.show_images, s.include_cancelled,
+                           s.show_pdf_pages, s.allow_report_pdf_download, s.show_images,
+                           s.show_workflow_images, s.include_cancelled,
                            p.payload AS snapshot_payload
                     FROM cloud_share_tokens s
                     LEFT JOIN {_TABLE} p ON p.customer_key=s.customer_key
@@ -415,7 +431,19 @@ def _snapshot_load_page_data(token):
                 (token_hash,),
             )
             row = cur.fetchone()
-            data = get_row_dict(row, cur) if row else None
+            data = dict(get_row_dict(row, cur) or {}) if row else None
+            # Keep the large snapshot out of token/permission caches. The policy
+            # and snapshot are obtained on the same selected TiDB connection.
+            raw_snapshot = data.pop("snapshot_payload", None) if data else None
+            state = fast._share_state(data)
+            if state != "active":
+                return data, None, fast._error_response(state)
+            if str(data.get("token_hash") or "") != token_hash:
+                return None, None, _page.Response(
+                    "Servicio temporalmente no disponible.", 503, mimetype="text/plain"
+                )
+            data["order_visibility"] = fast._read_order_visibility(cur, token_hash)
+            fast._normalize_share_policy(data)
         finally:
             conn.close()
     except Exception as exc:
@@ -427,7 +455,7 @@ def _snapshot_load_page_data(token):
         return share, None, error
 
     customer_key = str((share or {}).get("customer_key") or "").strip()
-    bundle = _decode_snapshot((data or {}).get("snapshot_payload"))
+    bundle = _decode_snapshot(raw_snapshot)
     if not bundle:
         # A confirmed missing snapshot must read source rows, not reuse a prior
         # worker cache after the last order has been removed.
@@ -439,11 +467,17 @@ def _snapshot_load_page_data(token):
             bundle = copy.deepcopy(bundle)
             bundle["data_mode"] = "snapshot-bootstrap-fallback"
             bundle["cache_state"] = "MISS"
+        _record_load_path("snapshot-bootstrap-fallback")
         return share, bundle, None
 
-    bundle = copy.deepcopy(bundle)
+    # _decode_snapshot already returns request-owned data. Only the copy
+    # stored in the shared cache needs isolation from request mutations.
     bundle["data_mode"] = "persistent-snapshot-one-row"
     bundle["cache_state"] = "MISS"
+    # Seed the existing complete policy cache, not the partial startup
+    # hash cache. The final visibility wrapper still checks _resolve_share.
+    # Use its original non-sliding 10s lease; never extend permission TTL.
+    fast._cache_put(fast._share_cache, token, (copy.deepcopy(data), "active"), fast._SHARE_CACHE_TTL)
     _page._cache_put(_page._token_cache, token, dict(share), _page._TOKEN_TTL)
     hot_bundle = copy.deepcopy(bundle)
     hot_bundle["cache_state"] = "HIT"
