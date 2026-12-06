@@ -1,6 +1,7 @@
 """One policy for ORDER wall/detail/media, exercised without real TiDB or B2."""
 import ast
 import copy
+import json
 import re
 import sqlite3
 import sys
@@ -81,7 +82,73 @@ class PolicyTests(unittest.TestCase):
         load('order_share_image_policy.py', ['source_match','bool_default','_order_override',
                                             'asset_allowed','filter_assets_in_space'], self.env)
         load('order_public_share_fast.py', ['_scope','_status_filter_mode','_parse_dt','_months_ago_first',
-             '_wf_visible','_share_state','_resolve_share','_filter_space','_visible_asset','_asset_for_share'],self.env)
+             '_wf_visible','_share_state','_read_order_visibility','_normalize_share_policy',
+             '_resolve_share','_filter_space','_visible_asset','_asset_for_share'],self.env)
+
+    def snapshot_loader(self):
+        self.db.execute('CREATE TABLE cloud_customer_share_snapshot(customer_key, payload)')
+        self.db.execute('INSERT INTO cloud_customer_share_snapshot VALUES (?,?)',
+                        ('C',json.dumps(self.bundle)))
+        self.queries.clear()
+        services=sys.modules['services']
+        fast=types.SimpleNamespace(**self.env)
+        # Copying the namespace retains references to the actual shared policy cache.
+        services.order_public_share_fast=fast
+        self.page._space_cache={}
+        self.page._token_cache={}
+        self.page._TOKEN_TTL=10
+        self.page._SPACE_TTL=10
+        self.page._cache_put=lambda d,k,v,ttl:d.__setitem__(k,v)
+        self.page.Response=self.env['Response']
+        self.page._validate_share=lambda s:(dict(s),None)
+        self.page._single_roundtrip_rows=lambda t:self.fail('unexpected source fallback')
+        env=dict(self.env,_page=self.page,json=json,_TABLE='cloud_customer_share_snapshot',
+                 _record_load_path=lambda name:None)
+        load('order_customer_share_snapshot.py',['_snapshot_load_page_data','_decode_snapshot'],env)
+        return env['_snapshot_load_page_data']
+
+    def test_cold_snapshot_reuses_complete_policy_without_second_connection(self):
+        loader=self.snapshot_loader()
+        share,bundle,error=loader('t')
+        self.assertIsNone(error)
+        self.assertEqual(len(self.queries),2)
+        self.assertEqual(self.closed,1)
+        self.assertFalse(share['show_images'])
+        self.assertTrue(share['show_workflow_images'])
+        self.assertFalse(share['order_visibility']['O1']['show_logistics'])
+        self.assertNotIn('snapshot_payload',share)
+        policy,state=self.env['_resolve_share']('t')
+        self.assertEqual(state,'active')
+        self.assertEqual(policy['order_visibility'],share['order_visibility'])
+        self.assertEqual(len(self.queries),2)
+        self.assertNotIn('snapshot_payload',self.cache['t'][0])
+        bundle['space']['orders'].clear()
+        _,hot,error=loader('t')
+        self.assertIsNone(error)
+        self.assertEqual(hot['cache_state'],'HIT')
+        self.assertEqual(len(hot['space']['orders']),1)
+        self.assertEqual(len(self.queries),2)
+
+    def test_cold_revoked_share_never_seeds_policy_or_snapshot(self):
+        loader=self.snapshot_loader()
+        self.db.execute("UPDATE cloud_share_tokens SET status='revoked'")
+        self.queries.clear()
+        _,bundle,error=loader('t')
+        self.assertEqual(error,410)
+        self.assertIsNone(bundle)
+        self.assertEqual(self.cache,{})
+        self.assertEqual(self.page._space_cache,{})
+        self.assertEqual(self.closed,1)
+
+    def test_cold_policy_failure_is_fail_closed(self):
+        loader=self.snapshot_loader()
+        self.db.execute('DROP TABLE cloud_share_order_visibility')
+        _,bundle,error=loader('t')
+        self.assertEqual(error,503)
+        self.assertIsNone(bundle)
+        self.assertEqual(self.cache,{})
+        self.assertEqual(self.page._space_cache,{})
+        self.assertEqual(self.closed,1)
 
     def cold_load(self,t):
         self.cold_loads+=1

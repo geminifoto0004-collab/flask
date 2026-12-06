@@ -76,7 +76,7 @@ class IntegratedRecovery(unittest.TestCase):
                    _ensure_share_columns=lambda:None,share_token_hash=new_links.share_token_hash,
                    get_db_connection=ReadConn,get_cursor=lambda c:c.cursor(),get_row_dict=lambda r,c:dict(r))
         load("order_share_image_policy.py",["source_match","bool_default","_order_override","asset_allowed","filter_assets_in_space"],env)
-        load("order_public_share_fast.py",["_scope","_status_filter_mode","_parse_dt","_months_ago_first","_wf_visible","_share_state","_resolve_share","_filter_space","_visible_asset"],env)
+        load("order_public_share_fast.py",["_scope","_status_filter_mode","_parse_dt","_months_ago_first","_wf_visible","_share_state","_read_order_visibility","_normalize_share_policy","_resolve_share","_filter_space","_visible_asset"],env)
         load("order_cloud_customer_reconcile.py",["_snapshot_manifest","_snapshot_batch"],env)
         self.env=env
         evidence=module("html_evidence","services/order_share_html_evidence.py")

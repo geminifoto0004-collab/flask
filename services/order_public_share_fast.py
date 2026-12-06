@@ -157,6 +157,34 @@ def _share_state(share):
     return 'active'
 
 
+
+def _read_order_visibility(cur, token_hash):
+    """Read the same full per-order policy for media and snapshot pages."""
+    cur.execute(
+        """SELECT order_number, show_order, show_images, show_workflow_images, show_logistics
+           FROM cloud_share_order_visibility WHERE token_hash=?""", (token_hash,))
+    return {
+        str(item.get('order_number') or '').strip(): {
+            'show_order': bool_default(item.get('show_order'), False),
+            **{k: None if item.get(k) is None else bool_default(item[k])
+               for k in ('show_images', 'show_workflow_images', 'show_logistics')},
+        }
+        for item in (get_row_dict(r, cur) or {} for r in cur.fetchall())
+        if str(item.get('order_number') or '').strip()
+    }
+
+
+def _normalize_share_policy(share):
+    """Keep cold snapshot and media policy semantics identical."""
+    share['history_scope'] = _scope(share.get('history_scope'))
+    share['status_filter_mode'] = _status_filter_mode(share.get('status_filter_mode'))
+    share['include_cancelled'] = False
+    for flag in ('show_pdf_pages', 'show_images', 'show_workflow_images'):
+        share[flag] = bool_default(share.get(flag), True)
+    share['allow_report_pdf_download'] = bool_default(share.get('allow_report_pdf_download'), False)
+    return share
+
+
 def _resolve_share(token):
     """One complete permission read and one non-sliding cache for a share."""
     token = str(token or '').strip()
@@ -181,26 +209,10 @@ def _resolve_share(token):
             _cache_put(_share_cache, token, (None, 'not_found'), _SHARE_CACHE_TTL)
             return None, 'not_found'
         share = get_row_dict(row, cur) or {}
-        cur.execute(
-            """SELECT order_number, show_order, show_images, show_workflow_images, show_logistics
-               FROM cloud_share_order_visibility WHERE token_hash=?""", (token_hash,))
-        share['order_visibility'] = {
-            str(item.get('order_number') or '').strip(): {
-                'show_order': bool_default(item.get('show_order'), False),
-                **{k: None if item.get(k) is None else bool_default(item[k])
-                   for k in ('show_images', 'show_workflow_images', 'show_logistics')},
-            }
-            for item in (get_row_dict(r, cur) or {} for r in cur.fetchall())
-            if str(item.get('order_number') or '').strip()
-        }
+        share['order_visibility'] = _read_order_visibility(cur, token_hash)
     finally:
         conn.close()
-    share['history_scope'] = _scope(share.get('history_scope'))
-    share['status_filter_mode'] = _status_filter_mode(share.get('status_filter_mode'))
-    share['include_cancelled'] = False
-    for flag in ('show_pdf_pages', 'show_images', 'show_workflow_images'):
-        share[flag] = bool_default(share.get(flag), True)
-    share['allow_report_pdf_download'] = bool_default(share.get('allow_report_pdf_download'), False)
+    _normalize_share_policy(share)
     state = _share_state(share)
     _cache_put(_share_cache, token, (copy.deepcopy(share), state), _SHARE_CACHE_TTL)
     return share, state

@@ -640,8 +640,10 @@ def _cached_render_template(template_name, *args, **kwargs):
     key = _variant_key(share, space)
     with _LOCK:
         html = _HTML.get(key) if key else None
-    if not html and key:
-        html = _load_one_persisted(share, key=key)
+    # The exact request-owned snapshot and policy have already been loaded.
+    # A visitor must not pay another remote TiDB read for optional derived HTML.
+    # Persisted variants are still loaded at startup and refreshed on publication.
+    # On a memory miss render the verified data locally and seed memory only.
     if html:
         rendered = html.replace(_TOKEN_PLACEHOLDER, token)
     else:

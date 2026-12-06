@@ -32,15 +32,30 @@ def _has_thumb(asset):
     return bool(str((asset or {}).get("thumb_object_key") or "").strip())
 
 
+def _requested_b2_failover():
+    return has_request_context() and request.args.get("b2_failover") == "1"
+
+
 def _signed_get_compat(asset, seconds=600):
-    # The before_app_request interceptor calls _media._signed_get for all media
-    # aliases. Only old /thumb requests without metadata need compatibility.
-    if _is_thumb_request() and not _has_thumb(asset):
-        return _thumb._ORIGINAL_SIGNED_GET(asset, seconds=seconds)
+    # The interceptor authorizes every request before calling this signer.
+    # Reuse the existing short-lived preview URL, including on scroll, without
+    # caching the authorization/302 itself or lengthening the B2 signature.
+    if _is_thumb_request():
+        if seconds == 600 and not _requested_b2_failover():
+            url, backend, _, _ = _cached_direct_compat(asset)
+            return url, backend
+        if not _has_thumb(asset):
+            return _thumb._ORIGINAL_SIGNED_GET(asset, seconds=seconds)
     return _PREVIOUS_ROUTER(asset, seconds=seconds)
 
 
 def _cached_direct_compat(asset):
+    # A diagnostic/explicit failover must never reuse an earlier backend URL.
+    if _requested_b2_failover():
+        started = time.perf_counter()
+        sign = _thumb.signed_thumb_get if _has_thumb(asset) else _thumb._ORIGINAL_SIGNED_GET
+        url, backend = sign(asset, seconds=600)
+        return url, backend, False, (time.perf_counter() - started) * 1000.0
     if _has_thumb(asset):
         return _PREVIOUS_DIRECT_THUMB(asset)
 
@@ -63,6 +78,8 @@ def _cached_direct_compat(asset):
     customer_key = str((asset or {}).get("customer_key") or "").strip()
     with _direct._LOCK:
         _direct._URL_CACHE[key] = (now + 480.0, url, backend, customer_key)
+        while len(_direct._URL_CACHE) > 4096:
+            _direct._URL_CACHE.pop(next(iter(_direct._URL_CACHE)), None)
     return url, backend, False, sign_ms
 
 
