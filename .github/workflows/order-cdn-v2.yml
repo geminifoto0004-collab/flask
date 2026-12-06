@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'services/order_cdn_grant.py'
+      - 'services/order_cdn_live_probe.py'
+      - 'tests/test_order_cdn_live_probe.py'
       - 'services/order_cloud*.py'
       - 'services/order_share*.py'
       - 'order_tracking/static/tracking/js/order_guest_image_cache.js'
@@ -26,4 +28,5 @@ jobs:
       - run: python -m pip install 'cryptography>=42,<47'
       - run: python -m compileall -q services
       - run: python -m unittest discover -s tests -p 'test_order_cdn_grant.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_cdn_live_probe.py' -v
       - run: node --test tests/test_order_guest_image_cache.cjs
