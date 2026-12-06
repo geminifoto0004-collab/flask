@@ -23,17 +23,18 @@ function disk(){
       async delete(key){return map.delete(key.url);}};
     },async delete(name){return stores.delete(name);}};
 }
-function harness({store=disk(),imgs=[image()],scope='c'.repeat(64),verified=true}={}){
-  let calls=0, reloads=0;
+function harness({store=disk(),imgs=[image()],scope='c'.repeat(64),verified=true,fetchGate=null}={}){
+  let calls=0, reloads=0; const starts=[];
   const win={caches:store,URL,addEventListener(){}};
   const doc={body:{dataset:{guestToken:'test-token',orderCacheScope:scope}},hidden:false,
     querySelectorAll(){return imgs},getElementById(){return null;},addEventListener(){}};
   vm.runInNewContext(source,{window:win,document:doc,URL,Request,Response,Date,
     caches:store,location:{origin:'https://render.example.test',reload(){reloads++;}},
     setInterval(){},fetch:async url=>{calls++; const sha=imgs.find(i=>i.dataset.src===url||i.dataset.orderPreviewRoute===url)?.dataset.orderPreviewSha||SHA;
+      starts.push(sha); if(fetchGate) await fetchGate(sha);
       return new Response('bytes',{headers:{'Content-Type':'image/jpeg','ETag':'"sha256-'+sha+'"',
        'X-Order-CDN-Version':verified?'order-images-v2':'legacy'}});}});
-  return {get calls(){return calls},get reloads(){return reloads},api:win.OrderGuestImages,imgs,store};
+  return {get calls(){return calls},get reloads(){return reloads},api:win.OrderGuestImages,imgs,store,starts};
 }
 async function drain(){for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));}
 test('fresh page allows existing bytes after signed URL and backend change',async()=>{
@@ -65,4 +66,34 @@ test('unverified or legacy response falls back without storing image',async()=>{
   const a=harness({verified:false});a.api.load(a.imgs[0]);await drain();
   assert.equal(a.imgs[0].src,a.imgs[0].dataset.orderPreviewRoute+'?cdn_bypass=1');
   assert.equal([...a.store.stores.values()][0].size,0);
+});
+
+test('passive covers leave an interactive slot and queued navigation jumps ahead',async()=>{
+  const shas=['a','b','c','d','e','f','1'].map(x=>x.repeat(64));
+  const imgs=shas.map(sha=>image(sha,'/share/token/thumb/'+sha));
+  const releases=new Map();
+  const h=harness({imgs,fetchGate:sha=>new Promise(resolve=>releases.set(sha,resolve))});
+  for(let i=0;i<6;i++)h.api.load(imgs[i],2);
+  await drain();
+  assert.equal(h.starts.length,3);
+  h.api.load(imgs[5],0);
+  await drain();
+  assert.equal(h.starts.length,4);
+  assert.equal(h.starts[3],shas[5]);
+  h.api.load(imgs[6],0);
+  releases.get(shas[0])();
+  await drain();
+  assert.equal(h.starts[4],shas[6]);
+  for(const release of releases.values())release();
+  await drain();
+  for(const release of releases.values())release();
+  await drain();
+});
+test('already verified preview displays without waiting behind network queue',async()=>{
+  const imgs=[image(SHA,'/share/token/thumb/'+SHA),image(SHA,'/share/token/thumb/'+SHA)];
+  const h=harness({imgs});
+  h.api.load(imgs[0]);await drain();
+  h.api.load(imgs[1],0);
+  assert.match(imgs[1].src,/^blob:/);
+  assert.equal(h.calls,1);
 });
