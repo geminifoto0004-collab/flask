@@ -76,7 +76,7 @@
 #guestShareQrMessage {min-height:16px;margin:9px 0 0;color:#71747b;font-size:11px}
 </style>
 </head>
-<body class="guest-customer-page" data-guest-token="{{ token }}" data-guest-report-base="{{ url_for('tracking_bp.local_guest_customer', token=token) }}" data-guest-status-filter-mode="{{ status_filter_mode|default('simple') }}" data-guest-pickup-policy="all-batches-v1">
+<body class="guest-customer-page" data-guest-token="{{ token }}" data-guest-report-base="{{ url_for('tracking_bp.local_guest_customer', token=token) }}" data-guest-status-filter-mode="{{ status_filter_mode|default('simple') }}" data-guest-pickup-policy="all-batches-v1"{% if order_image_cache_enabled|default(false) %} data-order-cache-scope="{{ order_cache_scope }}"{% endif %}>
 <!--
 Inline filter icons share one sprite and never request a font or an external image.
 Tabler Icons: https://github.com/tabler/tabler-icons
@@ -257,7 +257,8 @@ SOFTWARE.
                     <div class="guest-cover-track" data-guest-carousel data-image-count="{{ display_images|length }}">
                         {% for image in display_images %}
                         <span class="guest-cover-slide">
-                            <img {% if loop.first and card_loop.index <= 2 %}src="{{ image.preview_url or image.url }}"{% else %}data-src="{{ image.preview_url or image.url }}"{% endif %}
+                            <img {% if loop.first and card_loop.index <= 2 and not (order_image_cache_enabled|default(false) and image.preview_sha256|default("")) %}src="{{ image.preview_url or image.url }}"{% else %}data-src="{{ image.preview_url or image.url }}"{% endif %}
+                                 {% if order_image_cache_enabled|default(false) and image.preview_sha256|default("") %}data-order-preview-sha="{{ image.preview_sha256 }}" data-order-preview-route="{{ image.preview_url or image.url }}"{% endif %}
                                  data-full="{{ image.url }}"
                                  alt="{{ order.order_number }} · {{ loop.index }}/{{ display_images|length }}"
                                  loading="{% if loop.first and card_loop.index <= 4 %}eager{% else %}lazy{% endif %}"
@@ -326,6 +327,7 @@ SOFTWARE.
         </div>
     </div>
 </div>
+{# ORDER_BROWSER_CACHE_SCRIPT #}
 <script>
 // Guest pages follow whatever language the rest of the app is on (window.getTrackingLanguage,
 // shared via the same 'tracking_ui_language' localStorage key from ui_i18n.js) — no separate
@@ -586,6 +588,7 @@ document.addEventListener('error', function (event) {
     function loadFirstVisibleImage(card) {
         const img = card && card.querySelector('.guest-cover-slide img');
         if (img && !img.getAttribute('src') && img.dataset.src) {
+            if (window.OrderGuestImages?.load(img)) return;
             img.src = img.dataset.src;
             img.removeAttribute('data-src');
         }
@@ -756,18 +759,25 @@ document.addEventListener('error', function (event) {
   card.dataset.guestOrderKey,card.dataset.guestStatusKey,card.dataset.guestStatusZh,card.dataset.guestStatusEs,card.dataset.guestLogisticsKeys,
   card.dataset.guestRetired,card.dataset.guestExtraPickup,card.dataset.guestOrderDate,card.dataset.guestShippingDate,
   card.querySelector('.guest-card-product')?.textContent||'',
-  Array.from(card.querySelectorAll('img[data-full]')).map(i=>i.dataset.full),
+  Array.from(card.querySelectorAll('img[data-full]')).map(i=>[i.dataset.full,i.dataset.orderPreviewSha||'']),
   Array.from(card.querySelectorAll('[data-media-uploaded-at]')).map(n=>n.dataset.mediaUploadedAt)
  ])}
  let checking=false;
  async function refresh(){
-  if(checking||document.hidden||document.getElementById('guestDesktopDetailOverlay')?.hidden===false)return;
+  if(checking||document.hidden||(!window.OrderGuestImages&&document.getElementById('guestDesktopDetailOverlay')?.hidden===false))return;
   checking=true;
   try{
    const response=await fetch(location.href,{credentials:'same-origin',cache:'no-store',headers:{'X-Guest-Auto-Refresh':'1'}});
+   if(response.status===404||response.status===410||response.status===403){window.OrderGuestImages?.invalidate();location.reload();return;}
    if(!response.ok)return;
    const next=new DOMParser().parseFromString(await response.text(),'text/html');
+   if(window.OrderGuestImages){
+    if(next.body.dataset.orderCacheScope!==document.body.dataset.orderCacheScope){window.OrderGuestImages.invalidate();location.reload();return;}
+    window.OrderGuestImages.reconcile(next);
+   }
    const grid=document.getElementById('guestGrid'),nextGrid=next.getElementById('guestGrid');
+   if(grid&&!nextGrid){grid.replaceChildren();location.reload();return;}
+   if(!grid&&nextGrid){location.reload();return;}
    if(!grid||!nextGrid)return;
    const anchor=Array.from(grid.querySelectorAll('[data-guest-card]')).find(c=>!c.hidden&&c.getBoundingClientRect().bottom>0);
    const anchorKey=anchor?.dataset.guestOrderKey,anchorTop=anchor?.getBoundingClientRect().top,oldScroll=window.scrollY;
@@ -778,8 +788,8 @@ document.addEventListener('error', function (event) {
     if(prior&&stamp(prior)===stamp(card))continue;
     // Retain loaded thumbnails when only the card text changes.
     const node=document.importNode(card,true);
-    if(prior){const loaded=new Map(Array.from(prior.querySelectorAll('img[data-full]')).map(i=>[i.dataset.full,i.getAttribute('src')]));node.querySelectorAll('img[data-full]').forEach(i=>{const src=loaded.get(i.dataset.full);if(src){i.src=src;i.removeAttribute('data-src')}})}
-    if(prior&&prior.getBoundingClientRect().bottom>0&&prior.getBoundingClientRect().top<innerHeight){
+    if(prior){const identity=i=>i.dataset.full+'|'+(i.dataset.orderPreviewSha||'');const loaded=new Map(Array.from(prior.querySelectorAll('img[data-full]')).map(i=>[identity(i),i.getAttribute('src')]));node.querySelectorAll('img[data-full]').forEach(i=>{const src=loaded.get(identity(i));if(src){i.src=src;i.removeAttribute('data-src')}})}
+    if(!window.OrderGuestImages&&prior&&prior.getBoundingClientRect().bottom>0&&prior.getBoundingClientRect().top<innerHeight){
      const image=node.querySelector('img[data-full]'),url=image?.getAttribute('src')||image?.dataset.src;
      if(url){const warm=new Image();await Promise.race([new Promise(resolve=>{warm.onload=warm.onerror=resolve;warm.src=url}),new Promise(resolve=>setTimeout(resolve,1500))]);image.src=url;image.removeAttribute('data-src')}
     }
@@ -818,6 +828,7 @@ function bindGuestCarousels() {
             if (index < 0 || index >= count) return;
             const img = track.querySelectorAll('img')[index];
             if (img && !img.getAttribute('src') && img.dataset.src) {
+                if (window.OrderGuestImages?.load(img)) return;
                 img.src = img.dataset.src;
                 img.removeAttribute('data-src');
             }
