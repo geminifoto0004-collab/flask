@@ -338,7 +338,8 @@ def signed_thumb_get(asset, seconds=600):
         raise ValueError("thumbnail metadata is not available")
     backend = slots.recorded_backend((asset or {}).get("storage_backend"),
         failover=has_request_context() and request.args.get("b2_failover") == "1")
-    cdn_url = _media._cdn_asset_url({"object_key": thumb_key, "storage_backend": backend})
+    bypass_cdn = has_request_context() and (request.args.get("cdn_bypass") == "1" or request.args.get("b2_failover") == "1")
+    cdn_url = None if bypass_cdn else _media._cdn_asset_url({"object_key": thumb_key, "storage_backend": backend})
     if cdn_url:
         return cdn_url, backend
     client, cfg = _media._cached_client(backend)
@@ -349,7 +350,7 @@ def signed_thumb_get(asset, seconds=600):
     if "X-Amz-Algorithm=AWS4-HMAC-SHA256" not in str(url):
         raise RuntimeError("public B2 thumbnail URL is not Signature V4")
     from services.order_cdn_grant import grant_url
-    return grant_url(asset, url, kind='thumb', seconds=seconds) or url, backend
+    return (url if bypass_cdn else grant_url(asset, url, kind='thumb', seconds=seconds) or url), backend
 
 
 def _is_thumb_request():
