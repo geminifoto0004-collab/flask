@@ -74,4 +74,35 @@ class GrantTests(unittest.TestCase):
         d=unpack(grant.grant_url(ASSET,ORIGIN,seconds=3600))
         self.assertLessEqual(d["exp"],int(time.time())+600)
 
+
+class GuestAssetTests(unittest.TestCase):
+    def test_actual_optional_asset_path_and_missing_asset_fallback(self):
+        source=ROOT/"services/order_share_native_order_ui.py"
+        tree=ast.parse(source.read_text(encoding="utf8"))
+        selected=[n for n in tree.body if
+                  (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_BROWSER_CACHE_SCRIPT" for t in n.targets))
+                  or (isinstance(n,ast.FunctionDef) and n.name=="_browser_cache_script")]
+        self.assertEqual(len(selected),2)
+        env=dict(STATIC=ROOT/"order_tracking/static",_cdn_v2_enabled=lambda:False)
+        exec(compile(ast.Module(body=selected,type_ignores=[]),str(source),"exec"),env)
+        self.assertEqual(env["_browser_cache_script"](),"")
+        env["_cdn_v2_enabled"]=lambda:True
+        self.assertIn("OrderGuestImages",env["_browser_cache_script"]())
+        env["_BROWSER_CACHE_SCRIPT"]=ROOT/"nonexistent-optional.js"
+        self.assertEqual(env["_browser_cache_script"](),"")
+
+    def test_first_paint_renders_without_optional_cache_asset(self):
+        source=ROOT/"services/order_share_first_paint_patch.py"
+        tree=ast.parse(source.read_text(encoding="utf8"))
+        selected=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_source_first_paint"]
+        env=dict(_ORIGINAL_SOURCE=lambda name:"<head></head>{# ORDER_BROWSER_CACHE_SCRIPT #}<body>order wall</body>",
+                 _STYLE_MARKER="test-marker",_inline_guest_assets=lambda text:text,
+                 _native=SimpleNamespace(_browser_cache_script=lambda:""))
+        exec(compile(ast.Module(body=selected,type_ignores=[]),str(source),"exec"),env)
+        result=env["_source_first_paint"]("guest_customer.html")
+        self.assertIn("order wall",result)
+        self.assertNotIn("order_guest_image_cache.js",result)
+        env["_native"]._browser_cache_script=lambda:"window.OrderGuestImages={};"
+        self.assertIn("window.OrderGuestImages",env["_source_first_paint"]("guest_customer.html"))
+
 if __name__=="__main__":unittest.main()
