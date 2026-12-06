@@ -1,5 +1,6 @@
 """Explicit single-slot B2 selection, no live B2 traffic."""
 import ast
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -11,6 +12,11 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import b2_targets as slots
 
+# Load the real dependency without starting Flask or importing the services package.
+_spec=importlib.util.spec_from_file_location('services.order_cdn_grant',ROOT/'services/order_cdn_grant.py')
+_grant=importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_grant)
+
 def load(path,name,env):
     node=next(n for n in ast.parse((ROOT/path).read_text(encoding="utf8")).body
               if isinstance(n,ast.FunctionDef) and n.name==name)
@@ -19,6 +25,8 @@ def load(path,name,env):
 
 class B2SlotTests(unittest.TestCase):
     def setUp(self):
+        dependency=patch.dict(sys.modules,{'services.order_cdn_grant':_grant})
+        dependency.start();self.addCleanup(dependency.stop)
         self.ctx=patch.dict(os.environ,{
             "ORDER_B2_ACTIVE_ONLY":"1","ORDER_B2_PREFERRED_BACKEND":"b2_3",
             "B2_3_KEY_ID":"newkey","B2_3_APPLICATION_KEY":"newsecret",
