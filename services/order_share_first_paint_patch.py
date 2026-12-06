@@ -13,7 +13,7 @@ from services import order_share_render_cache as _render
 
 _ORIGINAL_SOURCE = _native._source
 _PREVIOUS_TEMPLATE_HASH = _render._compute_template_hash
-_VERSION = "first-paint-content-key-20261202"
+_VERSION = "first-paint-optional-browser-cache-20261206"
 _STYLE_MARKER = "ORDER_FIRST_PAINT_V1"
 
 
@@ -60,10 +60,11 @@ def _source_first_paint(name):
         return text
 
     text = _inline_guest_assets(text)
-    text = text.replace('{# ORDER_BROWSER_CACHE_SCRIPT #}',
-        '{% if order_image_cache_enabled|default(false) %}<script>{% raw %}'
-        + (_native.STATIC / 'js' / 'order_guest_image_cache.js').read_text('utf-8')
-        + '{% endraw %}</script>{% endif %}', 1)
+    script = _native._browser_cache_script()
+    if script:
+        text = text.replace('{# ORDER_BROWSER_CACHE_SCRIPT #}',
+            '{% if order_image_cache_enabled|default(false) %}<script>{% raw %}'
+            + script + '{% endraw %}</script>{% endif %}', 1)
 
     # Only the first row needs eager images.  The next cards are below/near the fold
     # and should not compete with the first visible thumbnails on a fresh connection.
