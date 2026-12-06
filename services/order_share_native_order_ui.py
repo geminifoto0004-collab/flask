@@ -409,8 +409,12 @@ def _template(app, name):
     with app.app_context():
         tpl = app.jinja_env.from_string(_source(name))
     with _LOCK:
-        _COMPILED.clear(); _COMPILED[key] = tpl
-    return tpl
+        # The wall and order detail are different templates. Keep both compiled
+        # for this app/fingerprint rather than evicting the wall on every detail.
+        stale = [old for old in _COMPILED if old[0] == key[0] and old[2] != key[2]]
+        for old in stale:
+            _COMPILED.pop(old, None)
+        return _COMPILED.setdefault(key, tpl)
 
 
 def _render_native(app, name, context):
