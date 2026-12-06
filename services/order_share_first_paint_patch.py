@@ -138,3 +138,9 @@ def _gzip_order_share_html(response):
 
 
 print("[ORDER] first-paint assets ready: gzip + inline guest assets + 2 eager covers")
+
+
+@b2_test_bp.record_once
+def _start_optional_cdn_probe(state):
+    from services.order_cdn_live_probe import schedule
+    schedule(state.app)
