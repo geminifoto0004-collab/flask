@@ -105,4 +105,23 @@ class GuestAssetTests(unittest.TestCase):
         env["_native"]._browser_cache_script=lambda:"window.OrderGuestImages={};"
         self.assertIn("window.OrderGuestImages",env["_source_first_paint"]("guest_customer.html"))
 
+
+class Ed25519Tests(unittest.TestCase):
+    def test_private_seed_signs_grant_and_separate_health_proof(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key=Ed25519PrivateKey.generate()
+        seed=base64.urlsafe_b64encode(key.private_bytes_raw()).decode().rstrip("=")
+        with patch.dict(os.environ,dict(ORDER_CDN_V2_ENABLED="1",ORDER_CDN_ED25519_SEED=seed,
+                                       ORDER_CDN_BASE_URL="https://images.example.test"),clear=True):
+            url=grant.grant_url(ASSET,ORIGIN)
+            encoded,sig=url.rsplit("/",1)[-1].split(".")
+            key.public_key().verify(base64.urlsafe_b64decode(sig+"="*(-len(sig)%4)),encoded.encode())
+            proof=grant.ready_proof()
+            key.public_key().verify(base64.urlsafe_b64decode(proof+"="*(-len(proof)%4)),b"ORDER-CDN-HEALTH-20261206")
+            self.assertNotEqual(proof,sig)
+    def test_invalid_private_seed_does_not_break_authorized_b2_fallback(self):
+        with patch.dict(os.environ,dict(ORDER_CDN_V2_ENABLED="1",ORDER_CDN_ED25519_SEED="bad",
+                                       ORDER_CDN_BASE_URL="https://images.example.test"),clear=True):
+            self.assertIsNone(grant.grant_url(ASSET,ORIGIN))
+
 if __name__=="__main__":unittest.main()
