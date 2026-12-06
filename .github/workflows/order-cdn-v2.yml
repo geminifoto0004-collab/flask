@@ -1,0 +1,28 @@
+name: ORDER CDN and browser cache
+on:
+  pull_request:
+    paths:
+      - 'services/order_cdn_grant.py'
+      - 'services/order_cloud*.py'
+      - 'services/order_share*.py'
+      - 'order_tracking/static/tracking/js/order_guest_image_cache.js'
+      - 'order_tracking/templates/tracking/guest_customer.html'
+      - 'tests/test_order_cdn_grant.py'
+      - 'tests/test_order_guest_image_cache.cjs'
+      - '.github/workflows/order-cdn-v2.yml'
+  push:
+    branches: [main]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m compileall -q services
+      - run: python -m unittest discover -s tests -p 'test_order_cdn_grant.py' -v
+      - run: node --test tests/test_order_guest_image_cache.cjs

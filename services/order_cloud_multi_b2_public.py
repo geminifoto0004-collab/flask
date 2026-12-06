@@ -106,7 +106,8 @@ def _signed_get(asset, seconds=600):
     )
     if 'X-Amz-Algorithm=AWS4-HMAC-SHA256' not in str(url):
         raise RuntimeError('public B2 GET presigned URL is not AWS Signature V4')
-    return url, backend
+    from services.order_cdn_grant import grant_url
+    return grant_url(asset, url, kind='full', seconds=seconds) or url, backend
 
 
 def _timing_headers(resp, auth_mode, auth_ms, sign_ms, total_ms):
@@ -147,7 +148,9 @@ def _multi_b2_public_media_interceptor():
         resp = redirect(url, code=302)
         resp.headers['Cache-Control'] = 'no-store'
         resp.headers['X-Order-Media-Mode'] = 'direct-b2-redirect-memory-first-sigv4'
-        if _cdn_asset_url(asset):
+        if '/order-v2/' in url:
+            resp.headers['X-Order-Media-Mode'] = 'cloudflare-authorized-content-v2'
+        elif _cdn_asset_url(asset):
             resp.headers['X-Order-Media-Mode'] = 'cloudflare-cdn-redirect-memory-first'
         resp.headers['X-Order-Storage-Backend'] = backend
         if parts[2] != 'image':

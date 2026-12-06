@@ -84,7 +84,7 @@ def _route_markers(token, asset_key, attr):
         yield f'{attr}="/share/{token}/{alias}/{asset_key}"'
 
 
-def _inject_resource_hints(html, urls):
+def _inject_resource_hints(html, urls, *, preload=True):
     if not urls or "</head>" not in html:
         return html
 
@@ -102,7 +102,7 @@ def _inject_resource_hints(html, urls):
         hints.append(f'<link rel="dns-prefetch" href="//{_html_escape(parsed.netloc, quote=True)}">')
         hints.append(f'<link rel="preconnect" href="{_html_escape(origin, quote=True)}" crossorigin>')
 
-    for url in urls[:_PRELOAD_COUNT]:
+    for url in (urls[:_PRELOAD_COUNT] if preload else []):
         hints.append(
             f'<link rel="preload" as="image" href="{_html_escape(str(url), quote=True)}">'
         )

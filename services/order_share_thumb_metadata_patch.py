@@ -348,7 +348,8 @@ def signed_thumb_get(asset, seconds=600):
     )
     if "X-Amz-Algorithm=AWS4-HMAC-SHA256" not in str(url):
         raise RuntimeError("public B2 thumbnail URL is not Signature V4")
-    return url, backend
+    from services.order_cdn_grant import grant_url
+    return grant_url(asset, url, kind='thumb', seconds=seconds) or url, backend
 
 
 def _is_thumb_request():
