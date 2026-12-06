@@ -8,6 +8,10 @@
     const LEASE_MS = 90000;
     const RETAIN_MS = 30 * 86400000;
     const MAX_INFLIGHT = 4;
+    // Keep one slot available for explicit navigation; passive warming never
+    // occupies all four connections. Lower number means higher priority.
+    const INTERACTIVE = 0, NEIGHBOUR = 1, COVER = 2, WARM = 3;
+    let interactiveUntil = 0;
     const valid = value => /^[a-f0-9]{64}$/.test(value || '');
     const token = document.body.dataset.guestToken || '';
     const scope = document.body.dataset.orderCacheScope || '';
@@ -21,6 +25,10 @@
     const queue = [], pending = new Map(), blobs = new Map();
     const stillAllowed = sha => active && Date.now() < deadline && allowed.has(sha);
     const cache = caches.open(cacheName).catch(() => null);
+    const priorityOf = p => Number.isInteger(p) ? Math.max(0,Math.min(3,p)) : COVER;
+    function state(img, value) {
+        if (img?.dataset) img.dataset.orderImageState = value;
+    }
 
     function release(sha) {
         const url = blobs.get(sha);
@@ -105,12 +113,12 @@
                 } catch (_) {}
             }
             if (blob && store && stillAllowed(sha)) {
-                try {
-                    await store.put(cacheKey(sha), new Response(blob, {headers:{
-                        'Content-Type':blob.type, 'X-Order-Cached-At':String(Date.now())
-                    }}));
-                    if (!stillAllowed(sha)) await store.delete(cacheKey(sha));
-                } catch (_) {} // Browser storage/quota is best effort.
+                // Painting a verified image must not wait for disk-cache I/O.
+                store.put(cacheKey(sha), new Response(blob, {headers:{
+                    'Content-Type':blob.type, 'X-Order-Cached-At':String(Date.now())
+                }})).then(()=>{
+                    if (!stillAllowed(sha)) return store.delete(cacheKey(sha));
+                }).catch(()=>{}); // Browser storage/quota is best effort.
             }
         }
         if (!blob || !stillAllowed(sha)) return null;
@@ -121,29 +129,53 @@
 
     function pump() {
         while (running < MAX_INFLIGHT && queue.length) {
-            const task = queue.shift();
+            queue.sort((a,b)=>a.priority-b.priority);
+            const task = queue[0];
+            if (task.priority > NEIGHBOUR && running >= MAX_INFLIGHT-1) break;
+            queue.shift();
+            if (!stillAllowed(task.sha) || ![...task.images].some(img=>img.isConnected)) {
+                pending.delete(task.sha); task.resolve(null); continue;
+            }
+            task.started = true;
             running++;
             obtain(task.sha, task.source, task.route).then(task.resolve,()=>task.resolve(null))
                 .finally(()=>{running--; pending.delete(task.sha); pump();});
         }
     }
 
-    function load(img) {
+    function load(img, priority=COVER) {
         const sha = img?.dataset.orderPreviewSha;
         if (!valid(sha)) return false;
         if (!stillAllowed(sha)) return true;
+        priority = priorityOf(priority);
+        if (priority === INTERACTIVE) interactiveUntil = Date.now()+1500;
+        const existing = pending.get(sha);
+        if (existing) {
+            existing.priority = Math.min(existing.priority,priority);
+            existing.images.add(img);
+            pump();
+        }
         if (img.dataset.orderCacheLoading === '1' || img.getAttribute('src')) return true;
         const source = img.dataset.src || '';
         const route = img.dataset.orderPreviewRoute || '';
         img.dataset.orderCacheLoading = '1';
+        state(img,'loading');
+        // Already verified in-memory bytes are not blocked by network work.
+        if (blobs.has(sha)) {
+            img.src = blobs.get(sha);
+            delete img.dataset.orderCacheLoading;
+            img.removeAttribute('data-src');
+            return true;
+        }
         if (!pending.has(sha)) {
             let resolve;
             const promise = new Promise(done=>{resolve=done;});
-            pending.set(sha,promise);
-            queue.push({sha, source, route, resolve});
+            const task = {sha,source,route,resolve,promise,priority,images:new Set([img]),started:false};
+            pending.set(sha,task);
+            queue.push(task);
             pump();
         }
-        pending.get(sha).then(url=>{
+        pending.get(sha)?.promise.then(url=>{
             delete img.dataset.orderCacheLoading;
             if (!stillAllowed(sha) || !img.isConnected || img.dataset.orderPreviewSha !== sha) return;
             // Non-v2/unsupported images retain the original authorized path.
@@ -154,7 +186,8 @@
         return true;
     }
 
-    window.OrderGuestImages = {load,reconcile,invalidate};
+    window.OrderGuestImages = {load,reconcile,invalidate,INTERACTIVE,NEIGHBOUR,COVER,WARM,
+        isInteracting:()=>Date.now()<interactiveUntil};
     prune().catch(()=>{});
     function checkLease() {
         if (active && Date.now() >= deadline) {
