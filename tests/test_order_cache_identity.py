@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import threading
+import time
 import traceback
 import unittest
 from pathlib import Path
@@ -150,6 +151,71 @@ class PolicyStateTests(unittest.TestCase):
     def test_valid_policy_still_renders(self):
         _,bundle,error=self.env['_load_page']('TOKEN')
         self.assertEqual(bundle,self.bundle); self.assertIsNone(error)
+
+
+class TemplateReuseTests(unittest.TestCase):
+    def test_wall_and_detail_keep_compiled_templates(self):
+        from contextlib import nullcontext
+        calls=[]
+        app=SimpleNamespace(app_context=nullcontext,
+                            jinja_env=SimpleNamespace(from_string=lambda value:calls.append(value) or object()))
+        env=dict(_LOCK=threading.RLock(),_COMPILED={},_fingerprint=lambda:'v1',_source=lambda name:name)
+        load('order_share_native_order_ui.py',['_template'],env)
+        wall=env['_template'](app,'guest_customer.html')
+        detail=env['_template'](app,'guest_order.html')
+        self.assertIs(env['_template'](app,'guest_customer.html'),wall)
+        self.assertIs(env['_template'](app,'guest_order.html'),detail)
+        self.assertEqual(len(calls),2)
+        env['_fingerprint']=lambda:'v2'
+        self.assertIsNot(env['_template'](app,'guest_customer.html'),wall)
+        self.assertEqual(len(env['_COMPILED']),1)
+
+
+class PreviewReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.args={}
+        self.calls=[]
+        self.path='/share/token/thumb/asset'
+        self.asset=dict(asset_key='a'*64,storage_backend='b2_1',
+                        object_key='web/a',customer_key='A')
+        def sign(asset,seconds=600):
+            self.calls.append(('full',seconds))
+            return 'signed-'+str(len(self.calls)), 'b2_2' if self.args else 'b2_1'
+        def thumb(asset,seconds=600):
+            self.calls.append(('thumb',seconds))
+            return 'thumb-'+str(len(self.calls)), 'b2_2' if self.args else 'b2_1'
+        self.env=dict(time=time,PRIMARY='b2_1',has_request_context=lambda:True,
+                      request=SimpleNamespace(path=self.path,args=self.args),
+                      _direct=SimpleNamespace(_LOCK=threading.RLock(),_URL_CACHE={}),
+                      _thumb=SimpleNamespace(_ORIGINAL_SIGNED_GET=sign,signed_thumb_get=thumb),
+                      _PREVIOUS_ROUTER=sign,
+                      _PREVIOUS_DIRECT_THUMB=lambda asset:('preview','b2_1',True,0))
+        load('order_share_thumb_legacy_fallback.py',
+             ['_is_thumb_request','_has_thumb','_requested_b2_failover',
+              '_signed_get_compat','_cached_direct_compat'],self.env)
+
+    def test_same_authorized_preview_reuses_signature(self):
+        sign=self.env['_signed_get_compat']
+        self.assertEqual(sign(self.asset),sign(self.asset))
+        self.assertEqual(self.calls,[('full',600)])
+        self.assertEqual(sign(dict(self.asset,thumb_object_key='order-cloud/thumbs/a')),
+                         ('preview','b2_1'))
+
+    def test_explicit_failover_bypasses_signed_url_cache(self):
+        sign=self.env['_signed_get_compat']
+        old=sign(self.asset)
+        self.args['b2_failover']='1'
+        self.assertNotEqual(sign(self.asset),old)
+        self.assertEqual(self.env['_cached_direct_compat'](self.asset)[1],'b2_2')
+        self.assertEqual(self.env['_cached_direct_compat'](
+            dict(self.asset,thumb_object_key='order-cloud/thumbs/a'))[1],'b2_2')
+        self.assertEqual(self.calls[-1],('thumb',600))
+
+    def test_full_route_is_not_thumbnail_cache(self):
+        self.env['request'].path='/share/token/image/asset'
+        sign=self.env['_signed_get_compat']
+        self.assertNotEqual(sign(self.asset),sign(self.asset))
+        self.assertEqual(len(self.env['_direct']._URL_CACHE),0)
 
 
 class ArchitectureTests(unittest.TestCase):
