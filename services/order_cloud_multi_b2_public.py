@@ -95,7 +95,8 @@ def _authorized_asset(token, asset_key):
 def _signed_get(asset, seconds=600):
     backend = slots.recorded_backend((asset or {}).get('storage_backend'),
         failover=has_request_context() and request.args.get('b2_failover') == '1')
-    cdn_url = _cdn_asset_url(dict(asset, storage_backend=backend))
+    bypass_cdn = has_request_context() and (request.args.get('cdn_bypass') == '1' or request.args.get('b2_failover') == '1')
+    cdn_url = None if bypass_cdn else _cdn_asset_url(dict(asset, storage_backend=backend))
     if cdn_url:
         return cdn_url, backend
     client, cfg = _cached_client(backend)
@@ -107,7 +108,7 @@ def _signed_get(asset, seconds=600):
     if 'X-Amz-Algorithm=AWS4-HMAC-SHA256' not in str(url):
         raise RuntimeError('public B2 GET presigned URL is not AWS Signature V4')
     from services.order_cdn_grant import grant_url
-    return grant_url(asset, url, kind='full', seconds=seconds) or url, backend
+    return (url if bypass_cdn else grant_url(asset, url, kind='full', seconds=seconds) or url), backend
 
 
 def _timing_headers(resp, auth_mode, auth_ms, sign_ms, total_ms):

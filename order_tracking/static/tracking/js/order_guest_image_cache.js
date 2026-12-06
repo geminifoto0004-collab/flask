@@ -147,7 +147,8 @@
             delete img.dataset.orderCacheLoading;
             if (!stillAllowed(sha) || !img.isConnected || img.dataset.orderPreviewSha !== sha) return;
             // Non-v2/unsupported images retain the original authorized path.
-            img.src = url || route || source;
+            const fallback = route ? route + (route.includes('?') ? '&' : '?') + 'cdn_bypass=1' : source;
+            img.src = url || fallback;
             img.removeAttribute('data-src');
         });
         return true;

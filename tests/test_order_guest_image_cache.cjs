@@ -63,6 +63,6 @@ test('different share cannot reuse bytes; revoked share deletes cache',async()=>
 });
 test('unverified or legacy response falls back without storing image',async()=>{
   const a=harness({verified:false});a.api.load(a.imgs[0]);await drain();
-  assert.equal(a.imgs[0].src,a.imgs[0].dataset.orderPreviewRoute);
+  assert.equal(a.imgs[0].src,a.imgs[0].dataset.orderPreviewRoute+'?cdn_bypass=1');
   assert.equal([...a.store.stores.values()][0].size,0);
 });

@@ -41,7 +41,7 @@ def _signed_get_compat(asset, seconds=600):
     # Reuse the existing short-lived preview URL, including on scroll, without
     # caching the authorization/302 itself or lengthening the B2 signature.
     if _is_thumb_request():
-        if seconds == 600 and not _requested_b2_failover():
+        if seconds == 600 and not _requested_b2_failover() and not (has_request_context() and request.args.get("cdn_bypass") == "1"):
             url, backend, _, _ = _cached_direct_compat(asset)
             return url, backend
         if not _has_thumb(asset):
@@ -51,7 +51,7 @@ def _signed_get_compat(asset, seconds=600):
 
 def _cached_direct_compat(asset):
     # A diagnostic/explicit failover must never reuse an earlier backend URL.
-    if _requested_b2_failover():
+    if _requested_b2_failover() or (has_request_context() and request.args.get("cdn_bypass") == "1"):
         started = time.perf_counter()
         sign = _thumb.signed_thumb_get if _has_thumb(asset) else _thumb._ORIGINAL_SIGNED_GET
         url, backend = sign(asset, seconds=600)
