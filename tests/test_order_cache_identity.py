@@ -90,10 +90,17 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(self.memory,{})
 
     def test_hit_uses_request_space_for_signed_covers(self):
-        self.persisted[self.key(self.new)]='PLACEHOLDER:new'
+        self.env['_memory_put'](self.share,'PLACEHOLDER:new',key=self.key(self.new))
         self.assertEqual(self.request(self.new),'TOKEN:new')
         self.assertEqual(self.covers[-1],self.new)
         self.assertEqual(self.calls,[])
+
+    def test_request_miss_does_not_read_persisted_html(self):
+        self.env['_load_one_persisted']=lambda *args,**kwargs:self.fail('visitor queried TiDB HTML')
+        result=self.request(self.new)
+        self.assertIn('COMPLETED',result)
+        self.assertEqual(self.request(self.new),result)
+        self.assertEqual(len(self.calls),1)
 
     def test_request_miss_does_not_write_persisted_html(self):
         self.request(self.new)
