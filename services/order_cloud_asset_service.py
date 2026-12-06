@@ -1048,6 +1048,10 @@ def read_private_asset(asset):
 
 def _cdn_asset_url(asset):
     """Return the Cloudflare URL for primary-B2 images and saved thumbnails."""
+    from services.order_cdn_grant import enabled
+    # In v2 never emit the legacy public bucket path, including on fallback.
+    if enabled():
+        return None
     if not asset or not asset.get("object_key"):
         return None
     if _asset_backend(asset) != "b2_primary":
@@ -1082,12 +1086,14 @@ def presign_private_asset_read(asset, expires_seconds=300):
     backend = _asset_backend(asset)
     s3, cfg = _backend_client(backend)
     expires_seconds = max(60, min(int(expires_seconds or 300), 1800))
-    return s3.generate_presigned_url(
+    url = s3.generate_presigned_url(
         "get_object",
         Params={"Bucket": cfg["bucket_name"], "Key": object_key},
         ExpiresIn=expires_seconds,
         HttpMethod="GET",
     )
+    from services.order_cdn_grant import grant_url
+    return grant_url(asset, url, kind="full", seconds=expires_seconds) or url
 
 def wan_storage_summary(customer_keys):
     keys = []
