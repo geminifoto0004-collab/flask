@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from services.order_share_image_policy import source_match
+from services.order_cdn_grant import enabled as _cdn_v2_enabled
 
 import copy
 import hashlib
@@ -91,6 +92,12 @@ def _route(token, asset):
     return f"/share/{token}/image/{key}" if len(key) == 64 else ""
 
 
+def _preview_sha(asset):
+    field = 'thumb_sha256' if asset.get('thumb_object_key') else 'sha256'
+    value = str(asset.get(field) or '').strip().lower()
+    return value if re.fullmatch(r'[0-9a-f]{64}', value) else ''
+
+
 def _images(order, workflow, token):
     assets = []
     for raw in order.get('assets') or []:
@@ -128,6 +135,7 @@ def _images(order, workflow, token):
                     'name': str(asset.get('display_name') or 'Imagen'),
                     'media_type': 'image', 'pdf_page_number': 0, 'pdf_page_count': 0,
                     'url': url, 'preview_url': url, '_source_kind': kind,
+                    'preview_sha256': _preview_sha(asset),
                     'uploaded_at': str(asset.get('source_uploaded_at') or ''),
                     'uploaded_at_epoch': int(asset.get('source_uploaded_at_epoch') or 0),
                 })
@@ -151,6 +159,7 @@ def _images(order, workflow, token):
                     'media_type': 'pdf_page', 'pdf_page_number': int(page.get('page') or 0),
                     'pdf_page_count': int(doc.get('page_count') or 0),
                     'url': url, 'preview_url': url.replace('/image/', '/thumb/', 1), '_source_kind': kind,
+                    'preview_sha256': _preview_sha(asset),
                 })
 
     return result
@@ -299,13 +308,14 @@ def _expiry(share):
 @lru_cache(maxsize=1)
 def _fingerprint():
     h = hashlib.sha256()
+    h.update(b"cdn-v2-on" if _cdn_v2_enabled() else b"cdn-v2-off")
     for path in (
         Path(__file__), TPL / "guest_customer.html", TPL / "guest_order.html",
         TPL / "_guest_share_common.html", ROOT / "templates" / "tracking" / "_guest_share_common.html",
         ROOT / "services" / "order_public_share_fast.py",
         ORDER / "status_definitions.py", STATIC / "css" / "guest.css",
         STATIC / "js" / "ui_i18n.js", STATIC / "js" / "theme.js",
-        STATIC / "js" / "guest_reports.js",
+        STATIC / "js" / "guest_reports.js", STATIC / "js" / "order_guest_image_cache.js",
         STATIC / "js" / "media_new.js", STATIC / "css" / "media_new.css",
         STATIC / "js" / "pdf_documents.js", STATIC / "css" / "pdf_documents.css",
         STATIC / "js" / "guest_detail.js", STATIC / "css" / "guest_detail.css",
@@ -353,6 +363,8 @@ def _customer_context(space, share, token):
         "STATIC_VER": _fingerprint()[:12],
         "status_filter_mode": str((share or {}).get("status_filter_mode") or "simple"),
         "cloud_guest_base_url": f"/share/{token}",
+        "order_image_cache_enabled": _cdn_v2_enabled(),
+        "order_cache_scope": str((share or {}).get("token_hash") or ""),
     }
 
 
@@ -482,6 +494,9 @@ def _inject(html, token, space):
             from html import escape
             html = html.replace(marker, f'{attr}="{escape(str(url), quote=True)}"', 1)
             urls.append(url); count += 1; sign_ms += float(one_ms or 0); hits += int(hit); misses += int(not hit)
+        if _cdn_v2_enabled():
+            # Managed cache hits need no network; avoid unconditional image preload.
+            return _direct._inject_resource_hints(html, urls, preload=False)
         return _direct._inject_resource_hints(html, urls)
     finally:
         if has_request_context():
