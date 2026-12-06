@@ -53,6 +53,10 @@ def _probe(app, token):
                                            cors=resp.headers.get("Access-Control-Allow-Origin", ""),
                                            version=resp.headers.get("X-Order-CDN-Version", ""),
                                            cache=resp.headers.get("X-Order-CDN-Cache", ""),
+                                           revision=resp.headers.get("X-Order-CDN-Revision", ""),
+                                           failure_stage=resp.headers.get("X-Order-CDN-Error", ""),
+                                           upstream_status=resp.headers.get("X-Order-CDN-Origin-Status", ""),
+                                           edge=(resp.headers.get("CF-Ray", "").rsplit("-",1)[-1]),
                                            mime=resp.headers.get("Content-Type", "").split(";")[0],
                                            etag_matches=resp.headers.get("ETag") == '"sha256-' + sha + '"')
                                 if resp.status_code == 200:
