@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ORDER = ROOT / "order_tracking"
 TPL = ORDER / "templates" / "tracking"
 STATIC = ORDER / "static"
+_BROWSER_CACHE_SCRIPT = STATIC / "tracking" / "js" / "order_guest_image_cache.js"
 _LOCK = threading.RLock()
 _COMPILED = {}
 _ORIG_RENDER = _render._ORIGINAL_RENDER_TEMPLATE
@@ -305,6 +306,16 @@ def _expiry(share):
     return int(dt.timestamp())
 
 
+def _browser_cache_script():
+    """Optional acceleration must never prevent an authorized guest page rendering."""
+    if not _cdn_v2_enabled():
+        return ""
+    try:
+        return _BROWSER_CACHE_SCRIPT.read_text("utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+
 @lru_cache(maxsize=1)
 def _fingerprint():
     h = hashlib.sha256()
@@ -315,7 +326,7 @@ def _fingerprint():
         ROOT / "services" / "order_public_share_fast.py",
         ORDER / "status_definitions.py", STATIC / "css" / "guest.css",
         STATIC / "js" / "ui_i18n.js", STATIC / "js" / "theme.js",
-        STATIC / "js" / "guest_reports.js", STATIC / "js" / "order_guest_image_cache.js",
+        STATIC / "js" / "guest_reports.js", _BROWSER_CACHE_SCRIPT,
         STATIC / "js" / "media_new.js", STATIC / "css" / "media_new.css",
         STATIC / "js" / "pdf_documents.js", STATIC / "css" / "pdf_documents.css",
         STATIC / "js" / "guest_detail.js", STATIC / "css" / "guest_detail.css",
@@ -363,7 +374,7 @@ def _customer_context(space, share, token):
         "STATIC_VER": _fingerprint()[:12],
         "status_filter_mode": str((share or {}).get("status_filter_mode") or "simple"),
         "cloud_guest_base_url": f"/share/{token}",
-        "order_image_cache_enabled": _cdn_v2_enabled(),
+        "order_image_cache_enabled": bool(_browser_cache_script()),
         "order_cache_scope": str((share or {}).get("token_hash") or ""),
     }
 
