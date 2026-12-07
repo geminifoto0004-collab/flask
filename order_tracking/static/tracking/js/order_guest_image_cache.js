@@ -6,7 +6,7 @@
     'use strict';
     const SELECTOR = 'img[data-order-preview-sha]';
     const managedSession = /^[a-f0-9]{64}$/.test(document.body.dataset.orderSessionRevision || '');
-    const LEASE_MS = managedSession ? 600000 : 90000;
+    const LEASE_MS = managedSession ? (2*60*60+2*60)*1000 : 90000;
     const RETAIN_MS = 30 * 86400000;
     const MAX_INFLIGHT = 4;
     // Keep one slot available for explicit navigation; passive warming never
