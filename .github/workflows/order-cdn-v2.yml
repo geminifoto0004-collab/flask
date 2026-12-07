@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'services/order_cdn_grant.py'
+      - 'tests/test_order_share_signing_keyring.py'
       - 'services/order_guest_session.py'
       - 'services/order_customer_share_snapshot.py'
       - 'services/order_public_share_multi_b2_page.py'
@@ -33,6 +34,7 @@ jobs:
       - run: python -m pip install 'cryptography>=42,<47'
       - run: python -m compileall -q services
       - run: python -m unittest discover -s tests -p 'test_order_cdn_grant.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_share_signing_keyring.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_cdn_live_probe.py' -v
       - run: python -m unittest discover -s tests -p 'test_order_guest_session.py' -v
       - run: node --test tests/test_order_guest_image_cache.cjs tests/test_order_guest_session.cjs
