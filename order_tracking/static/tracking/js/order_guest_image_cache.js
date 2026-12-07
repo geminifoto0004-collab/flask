@@ -134,7 +134,7 @@
                     referrerPolicy:'no-referrer'});
                 if(!response.ok || response.headers.get('X-Order-CDN-Version')!=='order-images-v2'
                     || response.headers.get('ETag')!=='"sha256-'+sha+'"'
-                    || !/^image\\//i.test(response.headers.get('Content-Type')||''))continue;
+                    || !String(response.headers.get('Content-Type')||'').toLowerCase().startsWith('image/'))continue;
                 blob=await response.blob();
                 break;
             } catch (_) {}
