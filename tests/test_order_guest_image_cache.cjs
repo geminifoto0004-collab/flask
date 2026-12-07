@@ -97,3 +97,39 @@ test('already verified preview displays without waiting behind network queue',as
   assert.match(imgs[1].src,/^blob:/);
   assert.equal(h.calls,1);
 });
+
+test('disk cache in a second tab bypasses a saturated network queue',async()=>{
+  const store=disk(), cached=image(OTHER,'/share/token/thumb/'+OTHER);
+  const first=harness({store,imgs:[cached]});
+  first.api.load(cached);await drain();assert.equal(first.api.stats().stored,1);
+  const imgs=['c','d','e','f'].map(x=>image(x.repeat(64),'/share/token/thumb/'+x.repeat(64))).concat(image(OTHER,'/share/token/thumb/'+OTHER));
+  const releases=new Map();
+  const second=harness({store,imgs,fetchGate:sha=>new Promise(resolve=>releases.set(sha,resolve))});
+  for(let i=0;i<4;i++)second.api.load(imgs[i],0);
+  await drain();assert.equal(second.calls,4);
+  second.api.load(imgs[4],0);await drain();
+  assert.match(imgs[4].src,/^blob:/);assert.equal(second.calls,4);
+  assert.equal(second.api.stats().diskHits,1);
+  assert.equal(imgs[4].loading,'eager');
+  for(const release of releases.values())release();
+  await drain();
+});
+test('newly visible thumbnail is promoted ahead of old offscreen queue',async()=>{
+ const shas=['a','b','c','d','e'].map(x=>x.repeat(64));
+ const imgs=shas.map(sha=>image(sha,'/share/token/thumb/'+sha));
+ const releases=new Map();
+ const h=harness({imgs,fetchGate:sha=>new Promise(resolve=>releases.set(sha,resolve))});
+ imgs.forEach(img=>h.api.load(img,2));await drain();
+ assert.equal(h.starts.length,3);
+ h.api.setVisible(imgs[4],true);await drain();
+ assert.equal(h.starts[3],shas[4]);
+ for(const release of releases.values())release();
+ await drain();for(const release of releases.values())release();await drain();
+});
+test('cache storage read failure uses normal verified network, not B2 bypass',async()=>{
+ const store=disk(),original=store.open;
+ store.open=async name=>{const opened=await original(name);opened.match=async()=>{throw Error('storage read unavailable')};return opened};
+ const h=harness({store});h.api.load(h.imgs[0]);await drain();
+ assert.equal(h.calls,1);assert.match(h.imgs[0].src,/^blob:/);
+ assert.ok(h.api.stats().storageErrors>=1);assert.equal(h.api.stats().networkFallbacks,0);
+});
