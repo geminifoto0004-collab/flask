@@ -328,6 +328,93 @@ SOFTWARE.
     </div>
 </div>
 {# ORDER_BROWSER_CACHE_SCRIPT #}
+<style>
+#orderGuestSessionNotice[hidden]{display:none!important}
+#orderGuestSessionNotice{position:fixed;inset:0;z-index:2147483647;background:var(--guest-surface,#f5f5f5);color:var(--guest-text,#202124);display:grid;place-items:center;text-align:center;padding:24px}
+#orderGuestSessionNotice button{margin-top:16px;padding:8px 18px;border:1px solid #aaa;border-radius:8px;background:transparent;color:inherit;cursor:pointer}
+body[data-order-session-paused] > :not(#orderGuestSessionNotice):not(script):not(style){visibility:hidden!important;pointer-events:none!important}
+</style>
+<div id="orderGuestSessionNotice" hidden role="status"><div><p id="orderGuestSessionMessage"></p><button type="button" id="orderGuestSessionRetry"></button></div></div>
+<script>
+(function(){
+    'use strict';
+    const revision=document.body.dataset.orderSessionRevision;
+    if(!/^[a-f0-9]{64}$/.test(revision||'')||typeof fetch!=='function')return;
+    const CHECK_MS=5*60*1000, LEASE_MS=10*60*1000, RETRY_MS=30*1000;
+    let checked=Date.now(), nextCheck=checked+CHECK_MS, checking=false, terminal=false;
+    const notice=document.getElementById('orderGuestSessionNotice');
+    const message=document.getElementById('orderGuestSessionMessage');
+    const retry=document.getElementById('orderGuestSessionRetry');
+    const zh=()=>typeof window.getTrackingLanguage==='function'&&window.getTrackingLanguage()==='zh_cn';
+    const expiryNode=document.querySelector('[data-expires-at]');
+    // Do not remove src, revoke blob URLs or clear Cache Storage merely because a tab is idle.
+    function pause(reason){
+        document.body.dataset.orderSessionPaused='1';
+        message.textContent=reason==='revoked'?(zh()?'此分享已失效':'Este enlace ya no está disponible.'):
+            (zh()?'正在確認存取權限…':'Comprobando acceso…');
+        retry.textContent=zh()?'重新確認':'Reintentar';
+        retry.hidden=reason==='revoked';
+        notice.hidden=false;
+        for(const node of document.body.children){
+            if(node!==notice&&!['SCRIPT','STYLE'].includes(node.tagName)){
+                if(!node.inert){node.inert=true;node.dataset.orderSessionInert='1';}
+            }
+        }
+    }
+    function resume(){
+        delete document.body.dataset.orderSessionPaused;
+        for(const node of document.body.children){
+            if(node.dataset.orderSessionInert){node.inert=false;delete node.dataset.orderSessionInert;}
+        }
+        notice.hidden=true;
+    }
+    function deny(){
+        terminal=true;
+        pause('revoked');
+        window.OrderGuestImages?.invalidate();
+    }
+    async function check(force=false){
+        if(terminal||checking||document.hidden)return;
+        const now=Date.now();
+        if(!force&&now<nextCheck)return;
+        if(now-checked>=LEASE_MS)pause('checking');
+        checking=true;
+        const controller=new AbortController();
+        const timeout=setTimeout(()=>controller.abort(),12000);
+        try{
+            const response=await fetch(location.pathname.replace(/\/$/,'')+'/session-state',{
+                credentials:'same-origin',cache:'no-store',signal:controller.signal,
+                headers:{'Accept':'application/json'}
+            });
+            if([403,404,410].includes(response.status)){deny();return;}
+            if(!response.ok)throw new Error('unavailable');
+            const state=await response.json();
+            if(!state.ok||!(/^[a-f0-9]{64}$/.test(state.revision||'')))throw new Error('invalid');
+            if(state.revision!==revision){
+                // Only a confirmed content/policy revision may rebuild this page.
+                terminal=true;pause('checking');location.reload();return;
+            }
+            checked=Date.now();nextCheck=checked+CHECK_MS;
+            window.OrderGuestImages?.renew();
+            resume();
+        }catch(_){
+            nextCheck=Date.now()+RETRY_MS;
+            if(Date.now()-checked>=LEASE_MS)pause('checking');
+        }finally{clearTimeout(timeout);checking=false;}
+    }
+    function tick(){
+        if(terminal||document.hidden)return;
+        if(Date.now()-checked>=LEASE_MS)pause('checking');
+        check();
+    }
+    retry.addEventListener('click',()=>check(true));
+    setInterval(tick,15000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
+    window.addEventListener('pageshow',event=>{if(event.persisted){pause('checking');check(true);}});
+    window.addEventListener('online',()=>check(true));
+    window.OrderGuestSession={check,deny};
+})();
+</script>
 <script>
 // Guest pages follow whatever language the rest of the app is on (window.getTrackingLanguage,
 // shared via the same 'tracking_ui_language' localStorage key from ui_i18n.js) — no separate
@@ -352,7 +439,7 @@ guestApplyBilingualText();
     }
     function tick() {
         const left = Math.max(0, end - Date.now());
-        if (!left) { el.textContent = expiredText(); setTimeout(() => location.reload(), 800); return; }
+        if (!left) { el.textContent = expiredText(); if(window.OrderGuestSession){window.OrderGuestSession.deny();return;} setTimeout(() => location.reload(), 800); return; }
         const m = Math.floor(left / 60000), s = Math.floor((left % 60000) / 1000);
         el.textContent = `${m}:${String(s).padStart(2,'0')}`;
     }
@@ -764,6 +851,7 @@ document.addEventListener('load', function (event) {
 
 // Poll markup, then update only changed cards. Preserve filters and reading position.
 (function () {
+ if(document.body.dataset.orderSessionRevision)return; // cloud: small revision checks only
  if(!document.body.dataset.guestToken||typeof fetch!=='function')return;
  function stamp(card){return JSON.stringify([
   card.dataset.guestOrderKey,card.dataset.guestStatusKey,card.dataset.guestStatusZh,card.dataset.guestStatusEs,card.dataset.guestLogisticsKeys,
