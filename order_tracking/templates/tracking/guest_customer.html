@@ -798,7 +798,7 @@ document.addEventListener('load', function (event) {
     if(prior&&stamp(prior)===stamp(card))continue;
     // Retain loaded thumbnails when only the card text changes.
     const node=document.importNode(card,true);
-    if(prior){const identity=i=>i.dataset.full+'|'+(i.dataset.orderPreviewSha||'');const loaded=new Map(Array.from(prior.querySelectorAll('img[data-full]')).map(i=>[identity(i),i.getAttribute('src')]));node.querySelectorAll('img[data-full]').forEach(i=>{const src=loaded.get(identity(i));if(src){i.src=src;i.removeAttribute('data-src')}})}
+    if(prior){const identity=i=>i.dataset.full+'|'+(i.dataset.orderPreviewSha||'');const loaded=new Map(Array.from(prior.querySelectorAll('img[data-full]')).filter(i=>i.complete&&i.naturalWidth>0).map(i=>[identity(i),i.getAttribute('src')]));node.querySelectorAll('img[data-full]').forEach(i=>{const src=loaded.get(identity(i));if(src){i.src=src;i.removeAttribute('data-src');if(i.complete&&i.naturalWidth)i.dataset.orderImageState='ready'}})}
     if(!window.OrderGuestImages&&prior&&prior.getBoundingClientRect().bottom>0&&prior.getBoundingClientRect().top<innerHeight){
      const image=node.querySelector('img[data-full]'),url=image?.getAttribute('src')||image?.dataset.src;
      if(url){const warm=new Image();await Promise.race([new Promise(resolve=>{warm.onload=warm.onerror=resolve;warm.src=url}),new Promise(resolve=>setTimeout(resolve,1500))]);image.src=url;image.removeAttribute('data-src')}
