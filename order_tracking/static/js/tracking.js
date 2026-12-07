@@ -3410,7 +3410,7 @@ function homeCardObserveCovers(cards, generation) {
             homeCardCoverObserver?.unobserve(card);
             homeCardQueueCover(card, generation);
         });
-    }, {root: scrollRoot || null, rootMargin: '140px 0px', threshold: 0.01});
+    }, {root: scrollRoot || null, rootMargin: '1400px 0px', threshold: 0.01});
     remaining.forEach(card => homeCardCoverObserver.observe(card));
 }
 
