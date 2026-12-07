@@ -686,6 +686,7 @@ document.addEventListener('load', function (event) {
         if (img && !img.getAttribute('src') && img.dataset.src) {
             if (window.OrderGuestImages?.load(img, 2)) return;
             img.dataset.orderImageState = 'loading';
+            img.loading = 'eager';
             img.src = img.dataset.src;
             img.removeAttribute('data-src');
         }
@@ -700,7 +701,7 @@ document.addEventListener('load', function (event) {
                 firstImageObserver.unobserve(entry.target);
                 loadFirstVisibleImage(entry.target);
             });
-        }, {rootMargin:'420px 0px'})
+        }, {rootMargin:'1400px 0px'})
         : null;
 
     function watchFirstVisibleImage(card) {

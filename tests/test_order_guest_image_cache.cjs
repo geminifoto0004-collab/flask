@@ -97,3 +97,20 @@ test('already verified preview displays without waiting behind network queue',as
   assert.match(imgs[1].src,/^blob:/);
   assert.equal(h.calls,1);
 });
+
+test('second tab disk hit bypasses three blocked passive network slots',async()=>{
+  const store=disk(),a=harness({store});
+  a.api.load(a.imgs[0]);await drain();
+  assert.equal(a.calls,1);
+  const misses=['b','c','d'].map(x=>image(x.repeat(64),'/share/token/thumb/'+x.repeat(64)));
+  const hit=image(SHA,'https://images.example.test/order-v2/new-signed-url');
+  const releases=[];
+  const b=harness({store,imgs:[...misses,hit],fetchGate:()=>new Promise(resolve=>releases.push(resolve))});
+  misses.forEach(img=>b.api.load(img,2));await drain();
+  assert.equal(b.calls,3);
+  b.api.load(hit,2);await drain();
+  assert.match(hit.src,/^blob:/);
+  assert.equal(b.calls,3);
+  assert.equal(hit.loading,'eager');
+  releases.forEach(resolve=>resolve());await drain();
+});
