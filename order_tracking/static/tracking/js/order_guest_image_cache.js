@@ -87,17 +87,32 @@
         caches.delete(cacheName).catch(()=>{});
     }
 
-    async function obtain(sha, source, route) {
+    // Cache Storage is shared across tabs. A verified disk hit must not wait
+    // behind the network queue, even when all passive slots are busy.
+    async function obtainCached(sha) {
         if (!stillAllowed(sha)) return null;
         if (blobs.has(sha)) return blobs.get(sha);
+        try {
+            const store = await cache;
+            const saved = await store?.match(cacheKey(sha));
+            const stamp = Number(saved?.headers.get('X-Order-Cached-At') || 0);
+            if (!saved || !stamp || Date.now() - stamp > RETAIN_MS) return null;
+            const blob = await saved.blob();
+            if (!stillAllowed(sha)) return null;
+            if (blobs.has(sha)) return blobs.get(sha);
+            const url = URL.createObjectURL(blob);
+            blobs.set(sha,url);
+            return url;
+        } catch (_) { return null; }
+    }
+
+    async function obtain(sha, source, route) {
+        if (!stillAllowed(sha)) return null;
+        const cached = await obtainCached(sha);
+        if (cached) return cached;
+        if (!stillAllowed(sha)) return null;
         const store = await cache;
         let blob = null;
-        if (store) {
-            const saved = await store.match(cacheKey(sha));
-            if (saved && Date.now() - Number(saved.headers.get('X-Order-Cached-At') || 0) <= RETAIN_MS) {
-                blob = await saved.blob();
-            }
-        }
         if (!blob) {
             // A direct cover grant may have expired while scrolling. Reauthorize
             // through the stable share route once rather than reuse an old grant.
@@ -164,6 +179,7 @@
         state(img,'loading');
         // Already verified in-memory bytes are not blocked by network work.
         if (blobs.has(sha)) {
+            img.loading = 'eager';
             img.src = blobs.get(sha);
             delete img.dataset.orderCacheLoading;
             img.removeAttribute('data-src');
@@ -174,14 +190,22 @@
             const promise = new Promise(done=>{resolve=done;});
             const task = {sha,source,route,resolve,promise,priority,images:new Set([img]),started:false};
             pending.set(sha,task);
-            queue.push(task);
-            pump();
+            obtainCached(sha).then(url=>{
+                if (url || !stillAllowed(sha)) {
+                    pending.delete(sha);
+                    task.resolve(url);
+                } else {
+                    queue.push(task);
+                    pump();
+                }
+            });
         }
         pending.get(sha)?.promise.then(url=>{
             delete img.dataset.orderCacheLoading;
             if (!stillAllowed(sha) || !img.isConnected || img.dataset.orderPreviewSha !== sha) return;
             // Non-v2/unsupported images retain the original authorized path.
             const fallback = route ? route + (route.includes('?') ? '&' : '?') + 'cdn_bypass=1' : source;
+            img.loading = 'eager';
             img.src = url || fallback;
             img.removeAttribute('data-src');
         });
