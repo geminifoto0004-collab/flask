@@ -101,7 +101,8 @@
             // A direct cover grant may have expired while scrolling. Reauthorize
             // through the stable share route once rather than reuse an old grant.
             for (const candidate of new Set([source, route])) {
-                if (!candidate || !stillAllowed(sha)) break;
+                if (!stillAllowed(sha)) break;
+                if (!candidate) continue;
                 try {
                     const response = await fetch(candidate, {credentials:'omit', mode:'cors', cache:'no-store',
                         referrerPolicy:'no-referrer'});
@@ -131,7 +132,7 @@
         while (running < MAX_INFLIGHT && queue.length) {
             queue.sort((a,b)=>a.priority-b.priority);
             const task = queue[0];
-            if (task.priority > NEIGHBOUR && running >= MAX_INFLIGHT-1) break;
+            if (task.priority !== INTERACTIVE && running >= MAX_INFLIGHT-1) break;
             queue.shift();
             if (!stillAllowed(task.sha) || ![...task.images].some(img=>img.isConnected)) {
                 pending.delete(task.sha); task.resolve(null); continue;
