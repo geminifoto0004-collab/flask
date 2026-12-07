@@ -198,3 +198,25 @@ def legacy_keys():
         except Exception as exc:
             print("[ORDER-SHARE-KEYRING] unavailable " + type(exc).__name__, flush=True)
         return tuple(bytes.fromhex(k) for k in _KEYS)
+
+def schedule_migration_probe(app):
+    """Explicitly requested one-shot migration + live route check, no tokens in logs."""
+    if not _migration_enabled():
+        return
+    samples = [v.strip() for v in os.getenv("ORDER_SHARE_KEY_PROBE", "").split(",") if v.strip()]
+    samples = [v for v in samples if re.fullmatch(r"m1_[0-9a-f]{64}_[A-Za-z0-9_-]{43}", v)][:4]
+    def run():
+        time.sleep(5)
+        try:
+            legacy_keys()
+            from services.order_share_links import share_token_hash
+            with app.test_client() as client:
+                for index, token in enumerate(samples, 1):
+                    verified = hmac.compare_digest(share_token_hash(token), token[3:67])
+                    response = client.get("/share/" + token, base_url="https://flask-393d.onrender.com")
+                    print("[ORDER-SHARE-KEY-PROBE] " + json.dumps({
+                        "sample":index,"signature_valid":verified,"page":response.status_code
+                    }), flush=True)
+        except Exception as exc:
+            print("[ORDER-SHARE-KEY-PROBE] failed " + type(exc).__name__, flush=True)
+    threading.Thread(target=run, daemon=True, name="order-share-key-migration").start()
