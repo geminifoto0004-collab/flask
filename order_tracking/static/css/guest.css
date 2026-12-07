@@ -632,3 +632,18 @@ html[data-theme="dark"] {
 
 /* Five Estado buttons on both phones and tablets, without additional rows. */
 @media(max-width:1023px){.guest-customer-page .guest-status-filter-row:has([data-guest-new-filter]){grid-template-columns:repeat(5,minmax(0,1fr))}}
+
+/* Guest carousel: a pending/failed thumbnail is not a broken HTML image. */
+.guest-cover-slide img:not([src]),
+.guest-cover-slide img[data-order-image-state="loading"],
+.guest-cover-slide img[data-order-image-state="error"] { visibility:hidden; }
+.guest-cover-slide:has(img:not([src]))::after,
+.guest-cover-slide:has(img[data-order-image-state="loading"])::after {
+    content:""; position:absolute; left:calc(50% - 10px); top:calc(50% - 10px);
+    width:20px; height:20px; border:2px solid var(--guest-muted);
+    border-right-color:transparent; border-radius:50%; opacity:.55; pointer-events:none;
+}
+.guest-cover-slide:has(img[data-order-image-state="error"])::after {
+    content:"!"; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    color:var(--guest-muted); font-size:18px; pointer-events:none;
+}
