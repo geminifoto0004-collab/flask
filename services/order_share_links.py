@@ -23,6 +23,10 @@ def _signing_key():
     global _KEY
     if _KEY is not None:
         return _KEY
+    from services.order_share_signing_keyring import primary_key
+    stable = primary_key()
+    if stable is not None:
+        return stable
     with _KEY_LOCK:
         if _KEY is not None:
             return _KEY
@@ -47,8 +51,8 @@ def _signing_key():
             conn.close()
 
 
-def _signature(token_hash):
-    digest = hmac.new(_signing_key(), ('order-share-directory:v1:' + token_hash).encode('ascii'), hashlib.sha256).digest()
+def _signature(token_hash, key=None):
+    digest = hmac.new(_signing_key() if key is None else key, ('order-share-directory:v1:' + token_hash).encode('ascii'), hashlib.sha256).digest()
     return base64.urlsafe_b64encode(digest).decode('ascii').rstrip('=')
 
 
@@ -67,6 +71,14 @@ def share_token_hash(token):
             try:
                 if hmac.compare_digest(match[2], _signature(match[1])):
                     return match[1]
+                # Only a genuine historical HMAC can resolve to the same row.
+                # The caller must still validate the authoritative share policy.
+                if _KEY is None:
+                    from services.order_share_signing_keyring import primary_key, legacy_keys
+                    if primary_key() is not None:
+                        for key in legacy_keys():
+                            if hmac.compare_digest(match[2], _signature(match[1], key)):
+                                return match[1]
             except RuntimeError:
                 pass
     # Legacy tokens and invalid signatures use the original lookup behavior.
