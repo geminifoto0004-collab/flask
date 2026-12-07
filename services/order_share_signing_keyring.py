@@ -24,6 +24,19 @@ _LOADED = False
 _RETRY_AT = 0.0
 
 
+def _after_fork():
+    # Gunicorn preload may fork while a daemon startup probe owns the lock.
+    # The worker retains completed immutable keys but never an orphaned lock.
+    global _LOCK, _RETRY_AT
+    _LOCK = threading.RLock()
+    if not _LOADED:
+        _RETRY_AT = 0.0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
 def primary_key():
     secret = (os.getenv("AUTOMATION_MASTER_KEY") or "").strip().encode()
     if not secret:
@@ -192,11 +205,15 @@ def legacy_keys():
     with _LOCK:
         if _LOADED or time.monotonic() < _RETRY_AT:
             return tuple(bytes.fromhex(k) for k in _KEYS)
-        _RETRY_AT = time.monotonic() + 300
+        # Keep the retry gate open while the initial load is in progress.
+        # Concurrent requests must wait for the lock rather than see an empty
+        # key set and incorrectly return 404 during a valid migration.
         try:
             _KEYS, _LOADED = _collect(_KEYS)
         except Exception as exc:
             print("[ORDER-SHARE-KEYRING] unavailable " + type(exc).__name__, flush=True)
+        finally:
+            _RETRY_AT = time.monotonic() + 300
         return tuple(bytes.fromhex(k) for k in _KEYS)
 
 def schedule_migration_probe(app):
