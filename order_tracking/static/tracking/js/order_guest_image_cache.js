@@ -5,7 +5,8 @@
 (function () {
     'use strict';
     const SELECTOR = 'img[data-order-preview-sha]';
-    const LEASE_MS = 90000;
+    const managedSession = /^[a-f0-9]{64}$/.test(document.body.dataset.orderSessionRevision || '');
+    const LEASE_MS = managedSession ? 600000 : 90000;
     const RETAIN_MS = 30 * 86400000;
     const MAX_INFLIGHT = 4;
     // Keep one slot available for explicit navigation; passive warming never
@@ -118,7 +119,7 @@
                 store.put(cacheKey(sha), new Response(blob, {headers:{
                     'Content-Type':blob.type, 'X-Order-Cached-At':String(Date.now())
                 }})).then(()=>{
-                    if (!stillAllowed(sha)) return store.delete(cacheKey(sha));
+                    if (!active || !allowed.has(sha)) return store.delete(cacheKey(sha));
                 }).catch(()=>{}); // Browser storage/quota is best effort.
             }
         }
@@ -187,9 +188,32 @@
         return true;
     }
 
-    window.OrderGuestImages = {load,reconcile,invalidate,INTERACTIVE,NEIGHBOUR,COVER,WARM,
+    function renew() {
+        if (!active) return false;
+        deadline = Date.now()+LEASE_MS;
+        pump();
+        // A temporarily expired lease preserves every DOM node and disk entry.
+        // Retry only visible previews that never finished, not the entire wall.
+        if (managedSession) {
+            for (const card of document.querySelectorAll('[data-guest-card]')) {
+                if (card.hidden) continue;
+                const rect=card.getBoundingClientRect();
+                if(rect.bottom<=0 || rect.top>=window.innerHeight) continue;
+                const track=card.querySelector('[data-guest-carousel]');
+                if(!track) continue;
+                const index=Math.max(0,Math.round(track.scrollLeft/(track.clientWidth||1)));
+                const img=track.querySelectorAll('img')[index];
+                if(img&&!img.getAttribute('src')&&img.dataset.src)load(img,INTERACTIVE);
+            }
+        }
+        return true;
+    }
+    window.OrderGuestImages = {load,reconcile,invalidate,renew,INTERACTIVE,NEIGHBOUR,COVER,WARM,
         isInteracting:()=>Date.now()<interactiveUntil};
     prune().catch(()=>{});
+    // Hosted pages have a separate revision/permission controller. Expiration
+    // pauses access without destroying already-authorized image bytes or DOM.
+    if (managedSession) return;
     function checkLease() {
         if (active && Date.now() >= deadline) {
             mask();
