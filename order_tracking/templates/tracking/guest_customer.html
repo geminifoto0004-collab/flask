@@ -340,13 +340,12 @@ body[data-order-session-paused] > :not(#orderGuestSessionNotice):not(script):not
     'use strict';
     const revision=document.body.dataset.orderSessionRevision;
     if(!/^[a-f0-9]{64}$/.test(revision||'')||typeof fetch!=='function')return;
-    const CHECK_MS=5*60*1000, LEASE_MS=10*60*1000, RETRY_MS=30*1000;
+    const CHECK_MS=2*60*60*1000, LEASE_MS=CHECK_MS+2*60*1000, RETRY_MS=5*60*1000;
     let checked=Date.now(), nextCheck=checked+CHECK_MS, checking=false, terminal=false;
     const notice=document.getElementById('orderGuestSessionNotice');
     const message=document.getElementById('orderGuestSessionMessage');
     const retry=document.getElementById('orderGuestSessionRetry');
     const zh=()=>typeof window.getTrackingLanguage==='function'&&window.getTrackingLanguage()==='zh_cn';
-    const expiryNode=document.querySelector('[data-expires-at]');
     // Do not remove src, revoke blob URLs or clear Cache Storage merely because a tab is idle.
     function pause(reason){
         document.body.dataset.orderSessionPaused='1';
@@ -369,6 +368,7 @@ body[data-order-session-paused] > :not(#orderGuestSessionNotice):not(script):not
         notice.hidden=true;
     }
     function deny(){
+        if(terminal)return;
         terminal=true;
         pause('revoked');
         window.OrderGuestImages?.invalidate();
@@ -408,10 +408,10 @@ body[data-order-session-paused] > :not(#orderGuestSessionNotice):not(script):not
         check();
     }
     retry.addEventListener('click',()=>check(true));
-    setInterval(tick,15000);
+    setInterval(tick,60000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
-    window.addEventListener('pageshow',event=>{if(event.persisted){pause('checking');check(true);}});
-    window.addEventListener('online',()=>check(true));
+    window.addEventListener('pageshow',event=>{if(event.persisted)tick();});
+    window.addEventListener('online',tick);
     window.OrderGuestSession={check,deny};
 })();
 </script>
