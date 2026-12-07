@@ -537,6 +537,10 @@ def _order_public_share_multi_b2_page():
         return None
     parts = path.strip('/').split('/')
 
+    if len(parts) == 3 and parts[2] == 'session-state':
+        from services.order_guest_session import read_state
+        return read_state(parts[1])
+
     if len(parts) == 3 and parts[2] == 'asset-debug':
         token = parts[1]
         try:
@@ -609,6 +613,10 @@ def _order_public_share_multi_b2_page():
         html = html.replace('Miniaturas rápidas · alta calidad al abrir', 'Fotos optimizadas · carga bajo demanda')
         html = html.replace("rootMargin:'700px 0px'", "rootMargin:'250px 0px'")
 
+        # Inject the revision of the actual loaded snapshot after skeleton reuse.
+        from services.order_guest_session import revision
+        version = revision(share, bundle.get("_guest_snapshot_revision"))
+        html = html.replace('<body class="guest-customer-page"', '<body data-order-session-revision="' + version + '" class="guest-customer-page"', 1)
         response = Response(html, mimetype='text/html')
         response.headers['Cache-Control'] = 'no-store, max-age=0, must-revalidate'
         response.headers['Pragma'] = 'no-cache'

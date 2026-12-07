@@ -127,7 +127,11 @@ def _decode_snapshot(raw):
         value = json.loads(raw)
     except Exception:
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    import hashlib
+    value["_guest_snapshot_revision"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return value
 
 
 def _load_build_rows(customer_key):
@@ -234,7 +238,7 @@ def _persist_snapshot(customer_key, bundle):
         if not bundle:
             cur.execute(f"DELETE FROM {_TABLE} WHERE customer_key=?", (customer_key,))
         else:
-            payload = _json_dump(bundle)
+            payload = _json_dump({k:v for k,v in bundle.items() if k != "_guest_snapshot_revision"})
             cur.execute(f"SELECT customer_key FROM {_TABLE} WHERE customer_key=?", (customer_key,))
             if cur.fetchone():
                 cur.execute(
@@ -247,6 +251,8 @@ def _persist_snapshot(customer_key, bundle):
                     (customer_key, payload),
                 )
         conn.commit()
+        if bundle:
+            bundle["_guest_snapshot_revision"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     except Exception:
         conn.rollback()
         raise
