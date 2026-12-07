@@ -866,16 +866,21 @@ function bindGuestCarousels() {
             const first = images[0];
             if (!first?.complete || !first.naturalWidth) return;
             warmed = true;
+            track.__orderWarmed = true;
+            window.__orderVisibleWarmObserver?.unobserve(card);
             loadSlide(1,3);
         }
         track.__orderWarmVisible = warmVisible;
         track.__orderPrepare = prepare;
         if ('IntersectionObserver' in window) {
-            const observer = new IntersectionObserver(entries=>{
-                if (entries.some(entry=>entry.isIntersecting)) warmVisible();
-                if (warmed || !card.isConnected) observer.disconnect();
+            if (!window.__orderVisibleWarmObserver) window.__orderVisibleWarmObserver = new IntersectionObserver(entries=>{
+                for (const entry of entries) {
+                    const one=entry.target.querySelector('[data-guest-carousel]');
+                    if (entry.isIntersecting) one?.__orderWarmVisible?.();
+                    if (!entry.target.isConnected || one?.__orderWarmed) window.__orderVisibleWarmObserver.unobserve(entry.target);
+                }
             });
-            observer.observe(card);
+            window.__orderVisibleWarmObserver.observe(card);
         }
         warmVisible();
         // Desktop intent and touch contact begin before the actual scroll.
@@ -1320,13 +1325,18 @@ document.addEventListener('tracking:guestcardsupdated',bindGuestCarousels);
 
 <script>
 (function(){
+ function bindArrows(){
  document.querySelectorAll('.guest-cover').forEach(function(cover){
-   const track=cover.querySelector('[data-guest-carousel]'); if(!track)return;
+   const track=cover.querySelector('[data-guest-carousel]'); if(!track||track.dataset.orderArrowsBound)return;
+   track.dataset.orderArrowsBound='1';
    const prev=cover.querySelector('[data-guest-nav="-1"]'), next=cover.querySelector('[data-guest-nav="1"]');
    function sync(){const width=track.clientWidth||1,count=Math.max(1,Number(track.dataset.imageCount||1)),idx=Math.max(0,Math.min(count-1,Math.round(track.scrollLeft/width))); if(prev)prev.disabled=idx<=0;if(next)next.disabled=idx>=count-1;}
    function move(delta,event){if(event){event.preventDefault();event.stopPropagation();} const width=track.clientWidth||1,count=Math.max(1,Number(track.dataset.imageCount||1)),idx=Math.max(0,Math.min(count-1,Math.round(track.scrollLeft/width))),target=Math.max(0,Math.min(count-1,idx+delta)); track.__orderPrepare?.(target,delta); track.scrollTo({left:target*width,behavior:'smooth'}); setTimeout(sync,260);}
    prev?.addEventListener('click',e=>move(-1,e)); next?.addEventListener('click',e=>move(1,e)); track.addEventListener('scroll',sync,{passive:true}); sync();
  });
+ }
+ bindArrows();
+ document.addEventListener('tracking:guestcardsupdated',bindArrows);
 })();
 </script>
 <script src="{{ url_for('tracking_bp.static', filename='js/guest_reports.js') }}?v={{ STATIC_VER }}"></script>
