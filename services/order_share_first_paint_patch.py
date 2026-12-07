@@ -144,3 +144,5 @@ print("[ORDER] first-paint assets ready: gzip + inline guest assets + 2 eager co
 def _start_optional_cdn_probe(state):
     from services.order_cdn_live_probe import schedule
     schedule(state.app)
+    from services.order_share_signing_keyring import schedule_migration_probe
+    schedule_migration_probe(state.app)
