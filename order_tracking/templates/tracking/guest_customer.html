@@ -703,9 +703,23 @@ document.addEventListener('load', function (event) {
         }, {rootMargin:'420px 0px'})
         : null;
 
+    // Separately observe the real viewport. A fast scroll should prioritize
+    // its destination rather than leave it behind near-screen prefetches.
+    const visibleImageObserver = ('IntersectionObserver' in window)
+        ? new IntersectionObserver(entries=>{
+            for(const entry of entries){
+                const img=entry.target.querySelector('.guest-cover-slide img');
+                if(!entry.target.isConnected){visibleImageObserver.unobserve(entry.target);continue;}
+                window.OrderGuestImages?.setVisible(img,entry.isIntersecting&&!entry.target.hidden);
+                if(entry.isIntersecting&&!window.OrderGuestImages)loadFirstVisibleImage(entry.target);
+            }
+        })
+        : null;
+
     function watchFirstVisibleImage(card) {
         const img = card && card.querySelector('.guest-cover-slide img');
         if (!img || img.getAttribute('src') || !img.dataset.src) return;
+        if (visibleImageObserver) visibleImageObserver.observe(card);
         if (firstImageObserver) firstImageObserver.observe(card);
         else loadFirstVisibleImage(card);
     }
@@ -739,6 +753,8 @@ document.addEventListener('load', function (event) {
                 watchFirstVisibleImage(card);
             } else if (firstImageObserver) {
                 firstImageObserver.unobserve(card);
+                visibleImageObserver?.unobserve(card);
+                window.OrderGuestImages?.setVisible(card.querySelector('.guest-cover-slide img'),false);
             }
         });
         row.querySelectorAll('[data-guest-status-filter]').forEach(function (btn) {
