@@ -492,6 +492,22 @@ def _customer_pinned_direct_upload():
                     },
                 }})
 
+            # V384: after a TiDB switch there may be no intent or index but
+            # a completed B2 object still exists. Recover only a confirmed path.
+            found = direct._b2_existing_object((
+                stable_object_key(customer_key, sha256_hex, content_type),
+                direct._scoped_object_key(customer_key, order_number, workflow_key, sha256_hex, content_type),
+                asset_service._object_key(sha256_hex, content_type)), file_size)
+            if found:
+                backend, recovered_key, recovered_size = found
+                linked = direct._upsert_registered_asset(
+                    order_number, customer_key, workflow_key, sha256_hex,
+                    recovered_key, content_type, recovered_size, source_site, backend)
+                result = _existing_result(linked, customer_backend,
+                    "b2_existing_object_tidb_metadata_repair")
+                result["b2_head_calls_per_image"] = 1
+                return jsonify({"ok": True, "result": result})
+
             if not backend_ready(PRIMARY):
                 return jsonify({
                     "ok": False,
