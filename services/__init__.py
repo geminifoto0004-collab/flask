@@ -132,6 +132,7 @@ from . import order_cloud_asset_admin as _order_cloud_asset_admin  # noqa: E402,
 # Manual V279 B2 cleanup is an independent opt-in, fail-closed plugin.
 # Its execute endpoint is disabled unless ORDER_B2_CLEANUP_ENABLED=1.
 from . import order_b2_safe_cleanup_v279 as _order_b2_safe_cleanup_v279  # noqa: E402,F401
+from . import order_cloud_registry_v384 as _order_cloud_registry_v384  # noqa: E402,F401
 
 # TiDB/B2 cross-target checkpoint ledger; does not require a read from inactive TiDB.
 from . import order_cloud_sync_ledger as _order_cloud_sync_ledger  # noqa: E402,F401
