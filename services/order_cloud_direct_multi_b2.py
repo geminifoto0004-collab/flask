@@ -370,7 +370,9 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
         # Manual repair can explicitly skip historical B2 existence probing.
         # Those items are already known failures and use SHA-derived object keys, so a
         # direct overwrite is idempotent and much faster than two rounds of B2 HEADs.
-        skip_existing_probe = bool(payload.get('skip_existing_probe'))
+        # V384: a cold desktop cache or ordinary retry is not evidence of B2 absence.
+        # Only explicit forced repair (handled above) may bypass existence checks.
+        skip_existing_probe = False
         b2_probe_warning = ''
         if not skip_existing_probe:
             # A newly selected TiDB can lack cloud_assets even though B2 already has
@@ -404,19 +406,7 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
                      object_key, _object_key(asset_sha256, content_type)), file_size,
                 )
             except RuntimeError as exc:
-                if slots.active_only() or asset_service._is_class_b_cap_exceeded(exc.__cause__):
-                    # Class B 403 means UNKNOWN, not missing: a new presigned PUT
-                    # could overwrite an object whose TiDB metadata is temporarily
-                    # unavailable. Defer this item and preserve all existing data.
-                    raise RuntimeError(
-                        'B2 Class B cap exceeded; object existence unknown, upload deferred'
-                    ) from exc
-                found = None
-                b2_probe_warning = f'{type(exc).__name__}: {exc}'[:600]
-                print(
-                    f'[ORDER Cloud] B2_EXISTENCE_PROBE_DEFERRED order={order_number} '
-                    f'sha={asset_sha256[:12]} warning={b2_probe_warning}'
-                )
+                raise RuntimeError('B2 object existence unknown; upload deferred') from exc
             if found:
                 backend, found_key, found_size = found
                 thumb_key = _thumb_object_key(asset_sha256)
