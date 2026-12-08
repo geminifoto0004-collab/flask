@@ -357,10 +357,37 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
 
         if force_backend:
             # A bounded sync-time B2 health probe may authorize a local re-upload
-            # to the other readable bucket. Keep the indexed key stable and do not
-            # probe/list either bucket; metadata moves only after PUT+register.
+            # to the other readable bucket. V385 clients verify that destination
+            # first; metadata only moves after confirmed existence or PUT+register.
             if existing and existing.get('object_key'):
                 object_key = str(existing['object_key'])
+            if payload.get("accept_reused_force") is True:
+                from services.order_cloud_customer_storage import stable_object_key
+                found = _b2_existing_object(
+                    (object_key, stable_object_key(customer_key,asset_sha256,content_type),
+                     _object_key(asset_sha256,content_type)),file_size,
+                    customer=customer_key,sha=asset_sha256,backends=(force_backend,))
+                if found:
+                    backend, found_key, found_size = found
+                    thumb_key = _thumb_object_key(asset_sha256)
+                    try:
+                        thumb = _b2_existing_object((thumb_key,),backends=(backend,))
+                    except RuntimeError:
+                        thumb = None
+                    thumb_size = thumb[2] if thumb else None
+                    linked = _upsert_registered_asset(
+                        order_number,customer_key,workflow_key,asset_sha256,
+                        found_key,content_type,found_size,None,backend,
+                        thumb_object_key=thumb_key if thumb_size else None,
+                        thumb_content_type="image/jpeg" if thumb_size else None,
+                        thumb_file_size=thumb_size,conn=conn)
+                    return {"exists":True,"reused":True,"variant":"image",
+                        "sha256":asset_sha256,"asset_sha256":asset_sha256,
+                        "content_type":content_type,"file_size":found_size,
+                        "object_key":found_key,"storage_backend":backend,
+                        "asset_key":linked["asset_key"],
+                        "upload_mode":"sync_b2_failover_existing_confirmed",
+                        "render_receives_image_bytes":False}
             upload_url = _presigned_put(force_backend, object_key, content_type, seconds=expires_seconds)
             return {
                 'exists': False, 'reused': False, 'variant': 'image',
@@ -619,6 +646,7 @@ def order_cloud_asset_direct_presign_batch():
                     if result.get('upload_mode') in {
                         'customer_sha_relinked_without_upload',
                         'b2_existing_object_tidb_metadata_repair',
+                        'sync_b2_failover_existing_confirmed',
                     }:
                         resolved = owner_cache.get((str(item.get('order_number') or '').strip(),
                                                     str(item.get('workflow_key') or '').strip()))
