@@ -191,7 +191,10 @@ def _share_admin_state():
             sql = """SELECT s.token_hash, s.customer_key, s.status, s.source_site, s.created_at, s.expires_at,
                             s.history_scope, s.show_pdf_pages, s.allow_report_pdf_download,
                             s.show_images, s.show_workflow_images, s.access_count, s.last_accessed_at,
-                            COALESCE(NULLIF(c.customer_name,''),s.customer_key) AS customer_name
+                            COALESCE(NULLIF(c.customer_name,''),s.customer_key) AS customer_name,
+                            CASE WHEN s.status='active' AND c.active=TRUE
+                                AND (s.expires_at IS NULL OR s.expires_at>UTC_TIMESTAMP())
+                                THEN 1 ELSE 0 END AS directory_active
                      FROM cloud_share_tokens s LEFT JOIN cloud_customers c ON c.customer_key=s.customer_key"""
             if wanted:
                 cur.execute(sql + ' WHERE s.token_hash=?', (wanted,))
@@ -213,6 +216,7 @@ def _share_admin_state():
                     "customer_key": str(item.get("customer_key") or ""),
                     "customer_name": str(item.get("customer_name") or item.get("customer_key") or ""),
                     "status": effective_status,
+                    "directory_active": bool(item.get("directory_active")),
                     "source_site": str(item.get("source_site") or ""),
                     "created_at": _dt_iso(item.get("created_at")),
                     "created_at_epoch": _dt_epoch(item.get("created_at")),
@@ -254,9 +258,12 @@ def _share_admin_state():
                     }
             for item in rows:
                 item["order_visibility"] = visibility_by_token.get(str(item.get("share_id") or ""), {})
+            target = str(getattr(conn, "active_target", "") or "").upper()
         finally:
             conn.close()
-        return jsonify({"ok": True, "result": {"shares": rows, "idempotent_create": True}})
+        return jsonify({"ok": True, "result": {"shares": rows, "idempotent_create": True,
+            "roster_complete": True, "target": target,
+            "directory_active_count": sum(1 for row in rows if row["directory_active"])}})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
