@@ -30,6 +30,7 @@ MAX_COMPRESSED=4*1024*1024
 MAX_GROUPS=4
 CACHE_TTL=600
 _CACHE={}
+_READ_COOLDOWN={}
 _LOCK=threading.RLock()
 _HEX=re.compile(r"^[a-f0-9]{64}$")
 _TABLE="cloud_asset_registry_backup_v385"
@@ -177,12 +178,18 @@ def find_confirmed_path(customer,sha,file_size,*,backends=None):
         if not backend_ready(backend):
             continue
         cfg=config_for_backend(backend,required=True)
+        storage_id=_storage_id(cfg)
+        with _LOCK:
+            if time.monotonic() < _READ_COOLDOWN.get(storage_id,0):
+                continue
         client=client_for_backend(backend)
         for target in ("TIDB1","TIDB2"):
             try:
                 rows=_read(customer,target,backend)
             except Exception as exc:
                 print("[ORDER registry receipt] read unavailable: "+type(exc).__name__,flush=True)
+                with _LOCK:
+                    _READ_COOLDOWN[storage_id]=time.monotonic()+60
                 break  # no repeated reads from a quota-blocked bucket
             for row in rows:
                 if row["sha256"]!=sha or (file_size and int(row["file_size"])!=int(file_size)):
