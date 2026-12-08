@@ -66,12 +66,16 @@ class RetentionTests(unittest.TestCase):
 
     def test_missing_share_requires_local_proof_at_execute(self):
         self.assertEqual(self.fn(self.ready,self.asset,[],True),"no_active_share")
-        self.assertIn('if expected != evidence',SOURCE)
+        execute=pure('_execute',{})
+        with self.assertRaisesRegex(PermissionError,'cross_target_retirement_fence_unverified'):
+            execute({'evidence':{'1':'proof'}})
 
     def test_default_execute_disabled_and_uppercase_delete(self):
-        self.assertIn('os.environ.get("ORDER_B2_CLEANUP_ENABLED")!="1"',SOURCE)
-        self.assertIn('if body.get("word")!="DELETE":',SOURCE)
-        self.assertIn('_PLANS.pop(token, None)',SOURCE)
+        execute=pure('_execute',{})
+        for body in ({},{'word':'DELETE','plan_token':'test','evidence':{'1':'proof'}}):
+            with self.assertRaises(PermissionError):
+                execute(body)
+        self.assertIn('"execution_enabled":False',SOURCE)
 
     def test_independent_tidb_references_protected(self):
         self.assertIn("def _other_target_clear",SOURCE)
@@ -82,7 +86,9 @@ class RetentionTests(unittest.TestCase):
     def test_no_legacy_destructive_routes(self):
         self.assertNotIn("admin-delete",SOURCE)
         self.assertNotIn("DELETE FROM cloud_assets",SOURCE)
-        self.assertIn("UPDATE cloud_assets SET active=FALSE",SOURCE)
+        execute=pure("_execute",{})
+        with self.assertRaises(PermissionError):
+            execute({"word":"DELETE"})
         self.assertIn("list_object_versions",SOURCE)
 
 
