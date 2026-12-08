@@ -150,7 +150,7 @@ def _existing_asset(order_number, workflow_key, sha256_hex, conn=None):
             conn.close()
 
 
-def _b2_existing_object(object_keys, expected_size=0):
+def _b2_existing_object(object_keys, expected_size=0, *, customer=None, sha=None, backends=None):
     """Probe B2 only after TiDB lost its asset row (for example after failover).
 
     A missing TiDB row does not mean that the image bytes need uploading again.
@@ -159,9 +159,14 @@ def _b2_existing_object(object_keys, expected_size=0):
     """
     from botocore.exceptions import ClientError
 
+    if customer and sha:
+        from services.order_cloud_registry_receipts_v385 import find_confirmed_path
+        recovered = find_confirmed_path(customer,sha,expected_size,backends=backends)
+        if recovered:
+            return recovered
     checked = 0
     errors = []
-    for backend in slots.operation_backends():
+    for backend in (backends if backends is not None else slots.operation_backends()):
         if not backend_ready(backend):
             continue
         cfg = config_for_backend(backend, required=True)
@@ -352,10 +357,37 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
 
         if force_backend:
             # A bounded sync-time B2 health probe may authorize a local re-upload
-            # to the other readable bucket. Keep the indexed key stable and do not
-            # probe/list either bucket; metadata moves only after PUT+register.
+            # to the other readable bucket. V385 clients verify that destination
+            # first; metadata only moves after confirmed existence or PUT+register.
             if existing and existing.get('object_key'):
                 object_key = str(existing['object_key'])
+            if payload.get("accept_reused_force") is True:
+                from services.order_cloud_customer_storage import stable_object_key
+                found = _b2_existing_object(
+                    (object_key, stable_object_key(customer_key,asset_sha256,content_type),
+                     _object_key(asset_sha256,content_type)),file_size,
+                    customer=customer_key,sha=asset_sha256,backends=(force_backend,))
+                if found:
+                    backend, found_key, found_size = found
+                    thumb_key = _thumb_object_key(asset_sha256)
+                    try:
+                        thumb = _b2_existing_object((thumb_key,),backends=(backend,))
+                    except RuntimeError:
+                        thumb = None
+                    thumb_size = thumb[2] if thumb else None
+                    linked = _upsert_registered_asset(
+                        order_number,customer_key,workflow_key,asset_sha256,
+                        found_key,content_type,found_size,None,backend,
+                        thumb_object_key=thumb_key if thumb_size else None,
+                        thumb_content_type="image/jpeg" if thumb_size else None,
+                        thumb_file_size=thumb_size,conn=conn)
+                    return {"exists":True,"reused":True,"variant":"image",
+                        "sha256":asset_sha256,"asset_sha256":asset_sha256,
+                        "content_type":content_type,"file_size":found_size,
+                        "object_key":found_key,"storage_backend":backend,
+                        "asset_key":linked["asset_key"],
+                        "upload_mode":"sync_b2_failover_existing_confirmed",
+                        "render_receives_image_bytes":False}
             upload_url = _presigned_put(force_backend, object_key, content_type, seconds=expires_seconds)
             return {
                 'exists': False, 'reused': False, 'variant': 'image',
@@ -370,7 +402,9 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
         # Manual repair can explicitly skip historical B2 existence probing.
         # Those items are already known failures and use SHA-derived object keys, so a
         # direct overwrite is idempotent and much faster than two rounds of B2 HEADs.
-        skip_existing_probe = bool(payload.get('skip_existing_probe'))
+        # V384: a cold desktop cache or ordinary retry is not evidence of B2 absence.
+        # Only explicit forced repair (handled above) may bypass existence checks.
+        skip_existing_probe = False
         b2_probe_warning = ''
         if not skip_existing_probe:
             # A newly selected TiDB can lack cloud_assets even though B2 already has
@@ -402,21 +436,10 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
                 found = _b2_existing_object(
                     (stable_object_key(customer_key, asset_sha256, content_type),
                      object_key, _object_key(asset_sha256, content_type)), file_size,
+                    customer=customer_key, sha=asset_sha256,
                 )
             except RuntimeError as exc:
-                if slots.active_only() or asset_service._is_class_b_cap_exceeded(exc.__cause__):
-                    # Class B 403 means UNKNOWN, not missing: a new presigned PUT
-                    # could overwrite an object whose TiDB metadata is temporarily
-                    # unavailable. Defer this item and preserve all existing data.
-                    raise RuntimeError(
-                        'B2 Class B cap exceeded; object existence unknown, upload deferred'
-                    ) from exc
-                found = None
-                b2_probe_warning = f'{type(exc).__name__}: {exc}'[:600]
-                print(
-                    f'[ORDER Cloud] B2_EXISTENCE_PROBE_DEFERRED order={order_number} '
-                    f'sha={asset_sha256[:12]} warning={b2_probe_warning}'
-                )
+                raise RuntimeError('B2 object existence unknown; upload deferred') from exc
             if found:
                 backend, found_key, found_size = found
                 thumb_key = _thumb_object_key(asset_sha256)
@@ -623,6 +646,7 @@ def order_cloud_asset_direct_presign_batch():
                     if result.get('upload_mode') in {
                         'customer_sha_relinked_without_upload',
                         'b2_existing_object_tidb_metadata_repair',
+                        'sync_b2_failover_existing_confirmed',
                     }:
                         resolved = owner_cache.get((str(item.get('order_number') or '').strip(),
                                                     str(item.get('workflow_key') or '').strip()))

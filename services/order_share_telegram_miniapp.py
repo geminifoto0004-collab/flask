@@ -131,6 +131,9 @@ def directory():
             {
                 "name": " ".join(str(r.get("customer_name")
                                       or r.get("customer_key") or "").split()),
+                "customer_key": str(r.get("customer_key") or ""),
+                "link_id": str(r.get("token_hash") or "")[-8:],
+                "created": lookup._date(r.get("created_at")) if r.get("created_at") else None,
                 "url": lookup._share_url(r),
                 "expires": lookup._date(r["expires_at"]) if r.get("expires_at") else None,
             }

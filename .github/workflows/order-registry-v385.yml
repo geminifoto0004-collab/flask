@@ -1,0 +1,19 @@
+name: ORDER shared registry V385
+on:
+  pull_request:
+    paths:
+      - 'services/order_cloud_registry*.py'
+      - 'services/order_cloud_direct_multi_b2.py'
+      - 'tests/test_order_cloud_registry*.py'
+      - '.github/workflows/order-registry-v385.yml'
+  workflow_dispatch:
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q services/order_cloud_registry_v384.py services/order_cloud_registry_receipts_v385.py services/order_cloud_direct_multi_b2.py services/order_cloud_customer_storage.py
+      - run: python -m unittest discover -s tests -p 'test_order_cloud_registry*.py' -v

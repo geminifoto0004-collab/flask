@@ -120,38 +120,60 @@
       ({ item, index, score: rank(normalize(item.name), query) }))
       .filter(row => row.score >= 0)
       .sort((a, b) => a.score - b.score || a.index - b.index);
+    const groupByCustomer = rows => {
+      const groups = new Map();
+      for (const entry of rows) {
+        const key = entry.item.customerKey || entry.item.url;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(entry);
+      }
+      return groups;
+    };
+    const groups = groupByCustomer(found);
+    const totalCustomers = groupByCustomer(items.map(item => ({item}))).size;
     dom.count.textContent = query
-      ? "找到 " + found.length + " 位 · 共 " + items.length + " 筆"
-      : "全部 " + items.length + " 筆有效分享";
+      ? "找到 " + groups.size + " 位 · " + found.length + " 個連結"
+      : "全部 " + totalCustomers + " 位客戶 · " + items.length + " 個有效連結";
     dom.list.replaceChildren();
     if (!found.length) { showStatus(query ? "沒有找到相關客戶，試試其他名稱。" : "目前沒有有效分享。"); return; }
     const fragment = document.createDocumentFragment();
-    for (const {item, index} of found) {
-      const row = document.createElement("article");
-      row.className = "item";
-      const number = document.createElement("span");
-      number.className = "number";
-      number.textContent = String(index + 1);
-      const details = document.createElement("div");
-      details.className = "details";
-      const name = document.createElement("a");
-      name.className = "name";
-      name.textContent = item.name;
-      name.href = item.url;
-      name.target = "_blank";
-      name.rel = "noopener noreferrer";
-      const expires = document.createElement("div");
-      expires.className = "expiry";
-      expires.textContent = item.expires ? "有效至 " + item.expires : "永久有效";
-      details.append(name, expires);
-      const copy = document.createElement("button");
-      copy.className = "copy";
-      copy.type = "button";
-      copy.textContent = "📋 複製";
-      copy.setAttribute("aria-label", "複製 " + item.name + " 的網址");
-      copy.addEventListener("click", () => copyLink(item.url));
-      row.append(number, details, copy);
-      fragment.appendChild(row);
+    for (const entries of groups.values()) {
+      const multi = entries.length > 1;
+      for (let i = 0; i < entries.length; i++) {
+        const {item, index} = entries[i];
+        const row = document.createElement("article");
+        row.className = "item";
+        const number = document.createElement("span");
+        number.className = "number";
+        number.textContent = i === 0 ? String(index + 1) : "↳";
+        const details = document.createElement("div");
+        details.className = "details";
+        const name = document.createElement("a");
+        name.className = "name";
+        name.textContent = i === 0 ? item.name : "另一個有效連結";
+        name.href = item.url;
+        name.target = "_blank";
+        name.rel = "noopener noreferrer";
+        const expires = document.createElement("div");
+        expires.className = "expiry";
+        expires.textContent = (item.expires ? "有效至 " + item.expires : "永久有效")
+          + (multi ? " · " + (item.created || "日期未知") + " · #" + (item.linkId || "?") : "");
+        details.append(name, expires);
+        if (multi && i === 0) {
+          const warning = document.createElement("div");
+          warning.className = "expiry";
+          warning.textContent = entries.length + " 個有效連結；請在 ORDER 確認，不自動停用舊連結";
+          details.appendChild(warning);
+        }
+        const copy = document.createElement("button");
+        copy.className = "copy";
+        copy.type = "button";
+        copy.textContent = "📋 複製";
+        copy.setAttribute("aria-label", "複製 " + item.name + " 的網址 #" + item.linkId);
+        copy.addEventListener("click", () => copyLink(item.url));
+        row.append(number, details, copy);
+        fragment.appendChild(row);
+      }
     }
     dom.list.appendChild(fragment);
     dom.list.hidden = false;
@@ -189,7 +211,12 @@
         name: String(item.name || ""),
         url: safeUrl(item.url),
         expires: item.expires ? String(item.expires) : null,
+        customerKey: String(item.customer_key || ""),
+        linkId: String(item.link_id || ""),
+        created: item.created ? String(item.created) : null,
       })).filter(item => item.name && item.url);
+      // Same URL repeated is a duplicate row; distinct tokens must remain accessible.
+      items = [...new Map(items.map(item => [item.url, item])).values()];
       render();
       showSync(data.sync);
     } catch {

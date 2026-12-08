@@ -238,7 +238,7 @@ def _preview(after):
               "order_sha256","reason","storage_backend","estimated_bytes")} for x in items],
             "estimated_bytes":sum(x["estimated_bytes"] for x in items),
             "next_after":last if has_more else "", "read_only":True,
-            "execution_enabled":os.environ.get("ORDER_B2_CLEANUP_ENABLED")=="1"}
+            "execution_enabled":False, "blocked_reason":"cross_target_retirement_fence_unverified"}
 
 
 def _delete_versions(backend, key):
@@ -266,70 +266,10 @@ def _delete_versions(backend, key):
 
 
 def _execute(body):
-    if os.environ.get("ORDER_B2_CLEANUP_ENABLED")!="1":
-        raise PermissionError("B2 deletion is disabled; enable ORDER_B2_CLEANUP_ENABLED=1 only after acceptance tests")
-    if body.get("word")!="DELETE":
-        raise PermissionError("literal uppercase DELETE is required")
-    token = str(body.get("plan_token") or "")
-    with _LOCK:
-        plan = _PLANS.pop(token, None)  # single-use even on failure
-    if not plan or time.monotonic()-plan["created"]>_TTL:
-        raise ValueError("preview expired or already used")
-    evidence = body.get("evidence")
-    if not isinstance(evidence, dict) or not plan["items"]:
-        raise ValueError("fresh local attestation is mandatory")
-    expected = {r["order_number"]:r["order_sha256"] for r in plan["items"]}
-    if expected != evidence or body.get("target")!=plan["target"]:
-        raise ValueError("local source fingerprint/target mismatch")
-    deleted=[];failed=[];customers=set();bytes_estimate=0
-    with _LOCK:  # cleanup requests cannot interleave on this Render worker
-        for original in plan["items"]:
-            conn = get_db_connection()
-            try:
-                if getattr(conn,"active_target","")!=plan["target"]:
-                    raise ValueError("TiDB target changed; stop and re-preview")
-                cur = get_cursor(conn)
-                cur.execute("""SELECT a.asset_key,a.customer_key,a.order_number,a.sha256,
-                                      a.object_key,a.thumb_object_key,a.storage_backend,
-                                      a.file_size,a.thumb_file_size,a.updated_at AS asset_updated_at,
-                                      o.active AS order_active,o.render_payload
-                               FROM cloud_assets a JOIN cloud_orders o
-                               ON a.customer_key=o.customer_key AND a.order_number=o.order_number
-                               WHERE a.asset_key=? AND a.active=TRUE FOR UPDATE""",
-                            (original["asset_key"],))
-                row = get_row_dict(cur.fetchone(),cur)
-                if not row:
-                    raise ValueError("asset changed or already cleaned")
-                now = _item(cur,row,_share_rows(cur),plan["target"])
-                if not now or any(now[k]!=original[k] for k in (
-                        "asset_key","order_number","customer_key","order_sha256","reason",
-                        "storage_backend","sha256","object_key","thumb_object_key")):
-                    raise ValueError("eligibility or share changed; re-preview")
-                if not hmac.compare_digest(evidence[now["order_number"]], now["order_sha256"]):
-                    raise ValueError("local attestation changed")
-                _delete_versions(now["storage_backend"], now["object_key"])
-                if now["thumb_object_key"] and now["thumb_object_key"]!=now["object_key"]:
-                    _delete_versions(now["storage_backend"], now["thumb_object_key"])
-                cur.execute("""UPDATE cloud_assets SET active=FALSE,
-                               updated_at=CURRENT_TIMESTAMP WHERE asset_key=? AND active=TRUE""",
-                            (now["asset_key"],))
-                conn.commit()
-                customers.add(now["customer_key"])
-                bytes_estimate+=now["estimated_bytes"]
-                deleted.append({"asset_key":now["asset_key"],"order_number":now["order_number"],
-                                "reason":now["reason"],"estimated_bytes":now["estimated_bytes"]})
-                print("[B2 Manual Cleanup] completed order="+now["order_number"]+
-                      " asset="+now["asset_key"]+" backend="+now["storage_backend"],flush=True)
-            except Exception as exc:
-                try:conn.rollback()
-                except Exception:pass
-                failed.append({"asset_key":original["asset_key"],"error":type(exc).__name__})
-            finally:
-                conn.close()
-    _invalidate_customer_snapshots(customers)
-    return {"deleted":deleted,"failed":failed,"bytes_estimate":bytes_estimate,
-            "deleted_count":len(deleted),"partial":bool(failed),
-            "note":"B2 bytes deleted; cloud_assets rows marked inactive. Local originals untouched."}
+    # Fail closed until a durable all-target publication fence and issued PUT
+    # signature drain are implemented and verified. Deleting bytes before the
+    # metadata commit can otherwise leave an active customer asset unreadable.
+    raise PermissionError("cross_target_retirement_fence_unverified")
 
 
 @b2_test_bp.route("/api/order-cloud/assets/safe-cleanup/preview",methods=["POST"])
@@ -365,3 +305,30 @@ def b2_safe_cleanup_execute():
     except Exception as exc:
         print("[B2 Cleanup execute] "+type(exc).__name__,flush=True)
         return jsonify({"ok":False,"error":"cleanup failed; inspect B2 objects and re-preview"}),503
+
+
+@b2_test_bp.route("/api/order-cloud/assets/safe-cleanup/capacity", methods=["POST"])
+def b2_capacity_inventory_v382():
+    denied = _permission()
+    if denied:
+        return denied
+    try:
+        import b2_targets as slots
+        from services.order_b2_capacity_v382 import sweep_page
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise ValueError("invalid_capacity_request")
+        backend = body.get("backend")
+        if backend not in slots.operation_backends():
+            raise ValueError("inactive_or_invalid_backend")
+        cfg = config_for_backend(backend, required=True)
+        result = sweep_page(client_for_backend(backend), cfg, backend,
+                            body.get("cursor") or "")
+        return jsonify({"ok": True, "result": result})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    except Exception as exc:
+        # A cap/403/timeout is not a zero-sized bucket. Do not leak credentials,
+        # bucket names or object keys in response/logs.
+        print("[B2 Capacity] unavailable: " + type(exc).__name__, flush=True)
+        return jsonify({"ok": False, "error": "capacity_unconfirmed"}), 503

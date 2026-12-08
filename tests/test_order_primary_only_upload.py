@@ -65,7 +65,7 @@ class PrimaryOnly(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             scope["_choose_upload_backend"](P)
 
-    def batch(self, *, existing=None, variant="image", requested=None, ready=True):
+    def batch(self, *, existing=None, variant="image", requested=None, ready=True, probe_error=None):
         signer = Mock(return_value="fake-presigned")
         scope = load("order_cloud_direct_multi_b2.py", ["_choose_upload_backend", "_direct_presign_result"], {
             "PRIMARY": P, "SECONDARY": S, "_ALLOWED_BACKENDS": {P,S},
@@ -73,6 +73,7 @@ class PrimaryOnly(unittest.TestCase):
             "_validate_sha256": lambda x: x, "_validate_content_type": lambda x: x,
             "_resolve_owner": lambda o,w,conn=None: (o,"customer",w),
             "_existing_asset": lambda *a,**kw: existing,
+            "_b2_existing_object": Mock(side_effect=probe_error, return_value=None),
             "_scoped_object_key": lambda *a: "scoped", "_object_key": lambda *a:"legacy",
             "_thumb_object_key": lambda *a: "thumb", "_customer_namespace":lambda *a:"namespace",
             "_LEGACY_MAX_BYTES":15000000, "_NEW_IMAGE_MAX_BYTES":1000000,
@@ -83,7 +84,10 @@ class PrimaryOnly(unittest.TestCase):
             payload["storage_backend"]=requested
         multi = types.ModuleType("services.order_cloud_multi_b2")
         multi.storage_backend_for_sha = lambda sha: S
-        with patch.dict(sys.modules, {"services":types.ModuleType("services"),"services.order_cloud_multi_b2":multi}):
+        storage = types.ModuleType("services.order_cloud_customer_storage")
+        storage.stable_object_key = lambda *a: "stable"
+        storage.find_customer_sha_asset = lambda *a: None
+        with patch.dict(sys.modules, {"services":types.ModuleType("services"),"services.order_cloud_multi_b2":multi,"services.order_cloud_customer_storage":storage}):
             result = scope["_direct_presign_result"](payload,selected_backend=S)
         return result,signer
 
@@ -95,6 +99,10 @@ class PrimaryOnly(unittest.TestCase):
     def test_batch_no_secondary_on_primary_unconfigured(self):
         with self.assertRaises(RuntimeError):
             self.batch(ready=False)
+
+    def test_batch_unknown_b2_never_signs(self):
+        with self.assertRaisesRegex(RuntimeError, "existence unknown"):
+            self.batch(probe_error=RuntimeError("403"))
 
     def test_batch_existing_secondary_unchanged(self):
         result, signer = self.batch(existing={"object_key":"existing","storage_backend":S})

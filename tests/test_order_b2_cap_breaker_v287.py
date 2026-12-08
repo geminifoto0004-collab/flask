@@ -270,12 +270,12 @@ class CapFailClosedSignerTests(unittest.TestCase):
         self.assertIn("upload deferred", str(err))
         self.assertEqual(counters, {"presign": 0, "metadata": 0, "selected": 0})
 
-    def test_other_403_preserves_existing_warning_and_signer_behavior(self):
+    def test_other_403_also_blocks_unconfirmed_upload(self):
         result, counters, err = self.invoke("Access denied for one object prefix")
-        self.assertIsNone(err)
-        self.assertEqual(result["upload_mode"], "pc_direct_b2_batch_ready")
-        self.assertIn("b2_probe_warning", result)
-        self.assertEqual(counters, {"presign": 1, "metadata": 0, "selected": 1})
+        self.assertIsNone(result)
+        self.assertIsInstance(err, RuntimeError)
+        self.assertIn("upload deferred", str(err))
+        self.assertEqual(counters, {"presign": 0, "metadata": 0, "selected": 0})
 
     def test_earlier_noncap_error_cannot_hide_later_cap(self):
         forbidden = ClientError(403, "AccessDenied", "One prefix forbidden")
