@@ -365,3 +365,30 @@ def b2_safe_cleanup_execute():
     except Exception as exc:
         print("[B2 Cleanup execute] "+type(exc).__name__,flush=True)
         return jsonify({"ok":False,"error":"cleanup failed; inspect B2 objects and re-preview"}),503
+
+
+@b2_test_bp.route("/api/order-cloud/assets/safe-cleanup/capacity", methods=["POST"])
+def b2_capacity_inventory_v382():
+    denied = _permission()
+    if denied:
+        return denied
+    try:
+        import b2_targets as slots
+        from services.order_b2_capacity_v382 import sweep_page
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise ValueError("invalid_capacity_request")
+        backend = body.get("backend")
+        if backend not in slots.operation_backends():
+            raise ValueError("inactive_or_invalid_backend")
+        cfg = config_for_backend(backend, required=True)
+        result = sweep_page(client_for_backend(backend), cfg, backend,
+                            body.get("cursor") or "")
+        return jsonify({"ok": True, "result": result})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    except Exception as exc:
+        # A cap/403/timeout is not a zero-sized bucket. Do not leak credentials,
+        # bucket names or object keys in response/logs.
+        print("[B2 Capacity] unavailable: " + type(exc).__name__, flush=True)
+        return jsonify({"ok": False, "error": "capacity_unconfirmed"}), 503
