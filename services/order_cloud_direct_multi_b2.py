@@ -150,7 +150,7 @@ def _existing_asset(order_number, workflow_key, sha256_hex, conn=None):
             conn.close()
 
 
-def _b2_existing_object(object_keys, expected_size=0):
+def _b2_existing_object(object_keys, expected_size=0, *, customer=None, sha=None, backends=None):
     """Probe B2 only after TiDB lost its asset row (for example after failover).
 
     A missing TiDB row does not mean that the image bytes need uploading again.
@@ -159,9 +159,14 @@ def _b2_existing_object(object_keys, expected_size=0):
     """
     from botocore.exceptions import ClientError
 
+    if customer and sha:
+        from services.order_cloud_registry_receipts_v385 import find_confirmed_path
+        recovered = find_confirmed_path(customer,sha,expected_size,backends=backends)
+        if recovered:
+            return recovered
     checked = 0
     errors = []
-    for backend in slots.operation_backends():
+    for backend in (backends if backends is not None else slots.operation_backends()):
         if not backend_ready(backend):
             continue
         cfg = config_for_backend(backend, required=True)
@@ -404,6 +409,7 @@ def _direct_presign_result(payload, *, conn=None, owner_cache=None, selected_bac
                 found = _b2_existing_object(
                     (stable_object_key(customer_key, asset_sha256, content_type),
                      object_key, _object_key(asset_sha256, content_type)), file_size,
+                    customer=customer_key, sha=asset_sha256,
                 )
             except RuntimeError as exc:
                 raise RuntimeError('B2 object existence unknown; upload deferred') from exc
