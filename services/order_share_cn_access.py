@@ -405,6 +405,9 @@ def directory():
             {
                 "name": " ".join(str(row.get("customer_name")
                                       or row.get("customer_key") or "").split()),
+                "customer_key": str(row.get("customer_key") or ""),
+                "link_id": str(row.get("token_hash") or "")[-8:],
+                "created": lookup._date(row.get("created_at")) if row.get("created_at") else None,
                 "url": lookup._share_url(row),
                 "expires": lookup._date(row["expires_at"]) if row.get("expires_at") else None,
             }
