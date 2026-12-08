@@ -23,8 +23,8 @@ class StablePresignTests(unittest.TestCase):
             '_existing_asset': lambda *args, **kwargs: None,
             '_scoped_object_key': lambda *args: 'old-scoped-key',
             '_object_key': lambda *args: 'legacy-key',
-            '_b2_existing_object': (lambda *_: self.fail('B2 HEAD is unnecessary for registered customer SHA')) if physical else
-                                   (lambda keys, size=0: ('b2_primary', keys[0], size) if b2_found else None),
+            '_b2_existing_object': (lambda *_, **kwargs: self.fail('B2 HEAD is unnecessary for registered customer SHA')) if physical else
+                                   (lambda keys, size=0, **kwargs: ('b2_primary', keys[0], size) if b2_found else None),
             '_upsert_registered_asset': lambda *args, **kwargs: {'asset_key': 'repaired-key'},
             '_thumb_object_key': lambda sha: 'thumb/' + sha,
             '_NEW_IMAGE_MAX_BYTES': 1_000_000,
