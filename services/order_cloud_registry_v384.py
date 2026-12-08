@@ -128,7 +128,10 @@ def registry_v384():
                 " ORDER BY a.asset_key LIMIT ?", (after, limit + 1))
             rows = [get_row_dict(r,cur) for r in cur.fetchall()]
             scanned=rows[:limit]
-            items=(classify_page(cur,scanned) if policy_projection else [\n                dict({k:v for k,v in row.items() if k!="render_payload"},\n                     reference_state=visibility_state(row),physical_state="UNVERIFIED",deletion_authorized=False)\n                for row in scanned])
+            items=(classify_page(cur,scanned) if policy_projection else [
+                dict({k:v for k,v in row.items() if k!="render_payload"},
+                     reference_state=visibility_state(row),physical_state="UNVERIFIED",deletion_authorized=False)
+                for row in scanned])
             if hidden_only and policy_projection:
                 items=[item for item in items if item["reference_state"]=="HIDDEN_REFERENCE"]
             return jsonify({"ok":True,"result":{"target":actual,"items":items,
