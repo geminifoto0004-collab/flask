@@ -121,10 +121,8 @@ def order_cloud_asset_presign():
 def order_cloud_asset_prune():
     """Remove stale asset *metadata* for one order after a complete local image scan.
 
-    The local client sends the WEB SHA set that currently belongs to the order. Any old
-    cloud_assets rows (including rows created when originals were uploaded) are removed
-    from TiDB so they no longer appear in customer galleries. Physical B2 objects are
-    kept for content-addressed deduplication and are never deleted here.
+    The local client sends the WEB SHA set that currently belongs to the order. Old cloud_assets references are disabled, not deleted. Preserve the exact B2
+    object and thumbnail paths for future reconciliation and safe cleanup.
     """
     _source_site, auth_error = _order_cloud_auth_source()
     if auth_error:
@@ -149,11 +147,11 @@ def order_cloud_asset_prune():
             if allowed:
                 placeholders = ','.join(['?'] * len(allowed))
                 cur.execute(
-                    f'DELETE FROM cloud_assets WHERE order_number=? AND sha256 NOT IN ({placeholders})',
+                    f'UPDATE cloud_assets SET active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE order_number=? AND active=TRUE AND sha256 NOT IN ({placeholders})',
                     tuple([order_number] + allowed),
                 )
             else:
-                cur.execute('DELETE FROM cloud_assets WHERE order_number=?', (order_number,))
+                cur.execute('UPDATE cloud_assets SET active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE order_number=? AND active=TRUE', (order_number,))
             deleted = int(getattr(cur, 'rowcount', 0) or 0)
             conn.commit()
         except Exception:
@@ -161,7 +159,7 @@ def order_cloud_asset_prune():
             raise
         finally:
             conn.close()
-        return jsonify({'ok': True, 'result': {'order_number': order_number, 'deleted_metadata_rows': deleted, 'kept_sha256': len(allowed)}})
+        return jsonify({'ok': True, 'result': {'order_number': order_number, 'deleted_metadata_rows': 0, 'disabled_metadata_rows': deleted, 'kept_sha256': len(allowed)}})
     except ValueError as exc:
         return jsonify({'ok': False, 'error': str(exc)}), 400
     except Exception as exc:
