@@ -101,6 +101,7 @@ def registry_v384():
         if not 1 <= limit <= MAX_PAGE:
             raise ValueError("invalid page limit")
         hidden_only = body.get("hidden_only") is True
+        policy_projection = body.get("policy_projection") is True
         if target and (not valid_target(target) or
                        (selected_target() not in ("AUTO", target) and not failover_enabled())):
             raise ValueError("invalid or inactive target")
@@ -110,6 +111,11 @@ def registry_v384():
             if not valid_target(actual):
                 raise RuntimeError("target_unconfirmed")
             cur = get_cursor(conn)
+            # Old V384 exporter expects a dense SQL-filtered page. V385 opts
+            # into the public-policy projection and accepts sparse pages.
+            hidden_filter = (" AND o.order_number IS NOT NULL AND "
+                "(a.active=FALSE OR a.customer_visible=FALSE OR o.active=FALSE)"
+                if hidden_only and not policy_projection else "")
             cur.execute(
                 """SELECT a.asset_key,a.customer_key,a.order_number,a.workflow_key,a.asset_type,a.content_type,
                           a.sha256,a.storage_backend,a.object_key,a.thumb_object_key,
@@ -118,12 +124,12 @@ def registry_v384():
                           o.order_number AS order_present,o.render_payload
                    FROM cloud_assets a LEFT JOIN cloud_orders o
                    ON o.order_number=a.order_number AND o.customer_key=a.customer_key
-                   WHERE a.asset_key>?""" +
+                   WHERE a.asset_key>?""" + hidden_filter +
                 " ORDER BY a.asset_key LIMIT ?", (after, limit + 1))
             rows = [get_row_dict(r,cur) for r in cur.fetchall()]
             scanned=rows[:limit]
-            items=classify_page(cur,scanned)
-            if hidden_only:
+            items=(classify_page(cur,scanned) if policy_projection else [\n                dict({k:v for k,v in row.items() if k!="render_payload"},\n                     reference_state=visibility_state(row),physical_state="UNVERIFIED",deletion_authorized=False)\n                for row in scanned])
+            if hidden_only and policy_projection:
                 items=[item for item in items if item["reference_state"]=="HIDDEN_REFERENCE"]
             return jsonify({"ok":True,"result":{"target":actual,"items":items,
                 "next_after":str(scanned[-1]["asset_key"]) if len(rows)>limit else "",
