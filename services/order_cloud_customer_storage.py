@@ -360,9 +360,11 @@ def _customer_pinned_direct_upload():
         return auth_error
 
     try:
+        payload = request.get_json(silent=True) or {}
+        if payload.get('target'):
+            return None  # explicit-target requests use the same pinned connection as batches
         _ensure_order_cloud_tables()
         _ensure_table()
-        payload = request.get_json(silent=True) or {}
         from services import order_cloud_direct_multi_b2 as direct
 
         if path.endswith("/direct-presign"):
@@ -497,7 +499,8 @@ def _customer_pinned_direct_upload():
             found = direct._b2_existing_object((
                 stable_object_key(customer_key, sha256_hex, content_type),
                 direct._scoped_object_key(customer_key, order_number, workflow_key, sha256_hex, content_type),
-                asset_service._object_key(sha256_hex, content_type)), file_size)
+                asset_service._object_key(sha256_hex, content_type)), file_size,
+                customer=customer_key, sha=sha256_hex)
             if found:
                 backend, recovered_key, recovered_size = found
                 linked = direct._upsert_registered_asset(
