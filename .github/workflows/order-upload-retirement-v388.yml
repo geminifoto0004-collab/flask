@@ -5,6 +5,7 @@ on:
       - 'services/order_b2_*'
       - 'services/order_cloud_*.py'
       - 'tests/test_order_upload_retirement_v388.py'
+      - 'tests/test_order_retirement_observations_v389.py'
       - '.github/workflows/order-upload-retirement-v388.yml'
   workflow_dispatch:
 jobs:
@@ -17,3 +18,4 @@ jobs:
           python-version: '3.11'
       - run: python -m compileall -q services
       - run: python -m unittest discover -s tests -p 'test_order_upload_retirement_v388.py' -v
+      - run: python -m unittest discover -s tests -p 'test_order_retirement_observations_v389.py' -v

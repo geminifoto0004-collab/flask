@@ -949,6 +949,8 @@ def upload_image(order_number, workflow_key, data, content_type, source_site=Non
             except ClientError as exc:
                 if not _is_not_found(exc):
                     raise
+                from services.order_b2_upload_lease_v388 import reserve_media_write
+                reserve_media_write(cfg,object_key)
                 s3.put_object(
                     Bucket=cfg["bucket_name"], Key=object_key, Body=bytes(data),
                     ContentType=content_type,

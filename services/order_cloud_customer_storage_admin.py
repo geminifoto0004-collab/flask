@@ -236,7 +236,7 @@ def _customer_storage_admin():
                 stale = sorted(key for key in current if key and key not in expected)
                 for asset_key in stale:
                     cur.execute(
-                        "DELETE FROM cloud_assets WHERE customer_key=? AND asset_key=?",
+                        "UPDATE cloud_assets SET active=FALSE, updated_at=CURRENT_TIMESTAMP WHERE customer_key=? AND asset_key=?",
                         (customer_key, asset_key),
                     )
                     cur.execute(

@@ -83,19 +83,31 @@ def _target_refs(target,aliases,path):
         conn.close()
 
 def _lease_state(identity):
-    conn=get_db_connection_for_target(coordinator_target())
-    try:
-        cur=get_cursor(conn)
-        cur.execute("SELECT lease_until,UNIX_TIMESTAMP() AS now_epoch "
-                    "FROM cloud_b2_upload_lease_v388 WHERE physical_id=?",(identity,))
-        raw=cur.fetchone()
-        if not raw:
-            return "clear_in_current_coordinator"
-        row=get_row_dict(raw,cur) or {}
-        return ("active" if int(row["lease_until"])>int(row["now_epoch"])
-                else "clear_in_current_coordinator")
-    finally:
-        conn.close()
+    """Both targets may contain signatures issued before a target switch."""
+    from services.order_b2_upload_lease_v388 import _ensure
+    confirmed=0
+    for target in ("TIDB1","TIDB2"):
+        try:
+            if not target_configured(target):
+                continue
+            conn=get_db_connection_for_target(target)
+            try:
+                _ensure(conn,target)
+                cur=get_cursor(conn)
+                cur.execute("SELECT lease_until,UNIX_TIMESTAMP() AS now_epoch "
+                            "FROM cloud_b2_upload_lease_v388 WHERE physical_id=?",(identity,))
+                raw=cur.fetchone()
+                if raw:
+                    row=get_row_dict(raw,cur) or {}
+                    if int(row["lease_until"])>int(row["now_epoch"]):
+                        return "active"
+                confirmed+=1
+            finally:
+                conn.close()
+        except Exception:
+            continue
+    return "clear_in_current_coordinator" if confirmed==2 else "unconfirmed"
+
 
 def classify_outcome(targets,lease):
     states=[targets.get(t,{}).get("state") for t in ("TIDB1","TIDB2")]
@@ -115,6 +127,7 @@ def retirement_preflight():
     try:
         body=request.get_json(silent=True)
         items=body.get("items") if isinstance(body,dict) else None
+        persist=body.get("persist_observations") is True if isinstance(body,dict) else False
         if not isinstance(items,list) or not 1<=len(items)<=MAX_PATHS:
             raise ValueError("expected 1..10 physical paths")
         result=[]
@@ -142,8 +155,12 @@ def retirement_preflight():
                 lease=_lease_state(identity)
             except Exception:
                 lease="unconfirmed"
-            result.append(dict(storage_backend=backend,object_key=path,targets=targets,
-                lease_state=lease,state=classify_outcome(targets,lease),deletion_authorized=False))
+            entry=dict(storage_backend=backend,object_key=path,targets=targets,
+                lease_state=lease,state=classify_outcome(targets,lease),deletion_authorized=False)
+            if persist:
+                from services.order_b2_retirement_registry_v389 import save_observation
+                entry["persisted_targets"]=save_observation(identity,entry)
+            result.append(entry)
         return jsonify({"ok":True,"result":{"items":result,
             "scope":"dual_tidb_read_only_preflight","deletion_authorized":False}})
     except (ValueError,TypeError) as exc:

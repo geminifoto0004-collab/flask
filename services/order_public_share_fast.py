@@ -414,6 +414,8 @@ def _thumb_redirect(asset):
             im.thumbnail((480, 480), Image.Resampling.LANCZOS)
             out = BytesIO(); im.save(out, format='JPEG', quality=85, subsampling=0, optimize=True, progressive=True)
             body = out.getvalue()
+        from services.order_b2_upload_lease_v388 import reserve_media_write
+        reserve_media_write(cfg,thumb_key)
         s3.put_object(Bucket=cfg['bucket_name'], Key=thumb_key, Body=body, ContentType='image/jpeg', CacheControl='private, max-age=2592000')
     url = s3.generate_presigned_url('get_object', Params={'Bucket': cfg['bucket_name'], 'Key': thumb_key}, ExpiresIn=3600)
     resp = redirect(url, code=302); resp.headers['Cache-Control'] = 'private, max-age=1800'; return resp
@@ -519,10 +521,9 @@ def _prune_customer_scope():
         existing = [str((get_row_dict(r, cur) or {}).get('order_number') or '') for r in cur.fetchall()]
         stale = [x for x in existing if x and x not in allowed]
         for number in stale:
-            cur.execute('DELETE FROM cloud_assets WHERE customer_key=? AND order_number=?', (customer, number))
-            cur.execute('DELETE FROM cloud_workflow_history WHERE order_number=?', (number,))
-            cur.execute('DELETE FROM cloud_workflows WHERE order_number=?', (number,))
-            cur.execute('DELETE FROM cloud_orders WHERE order_number=? AND customer_key=?', (number, customer))
+            cur.execute('UPDATE cloud_assets SET active=FALSE, updated_at=CURRENT_TIMESTAMP WHERE customer_key=? AND order_number=?', (customer, number))
+            # Preserve the order/workflow history as evidence for later dual-target retirement.
+            cur.execute('UPDATE cloud_orders SET active=FALSE WHERE order_number=? AND customer_key=?', (number, customer))
         conn.commit()
         with _cache_lock:
             _space_cache.pop(customer, None)

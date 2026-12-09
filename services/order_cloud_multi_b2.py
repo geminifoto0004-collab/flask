@@ -82,6 +82,8 @@ def put_to_backend(backend, object_key, data, content_type, metadata=None, cache
         kwargs['Metadata'] = metadata
     if cache_control:
         kwargs['CacheControl'] = cache_control
+    from services.order_b2_upload_lease_v388 import reserve_media_write
+    reserve_media_write(cfg,object_key)
     client_for_backend(backend).put_object(**kwargs)
     return backend
 

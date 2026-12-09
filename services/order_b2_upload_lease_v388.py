@@ -86,6 +86,16 @@ def reserve(cfg,object_key,seconds):
     finally:
         conn.close()
 
+def reserve_media_write(cfg,object_key,seconds=600):
+    """Legacy proxy/media writes participate in the same physical lease.
+    Non-image objects (reports, registry backups) are not image lease entries.
+    """
+    key=str(object_key or "")
+    if key.startswith(("order-cloud/images/","order-cloud/thumbs/","customers/c_")):
+        return reserve(cfg,key,seconds)
+    return None
+
+
 def sign_put(client,cfg,object_key,content_type,seconds):
     # Reserve before issuing URL. If signing/HTTP response fails, the lease is
     # intentionally retained because the client may already have received a URL.
