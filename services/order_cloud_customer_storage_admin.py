@@ -293,64 +293,9 @@ def _customer_storage_admin():
         }
         if not execute:
             return jsonify({"ok": True, "result": preview})
-        if str(payload.get("confirm") or "") != required:
-            return jsonify({"ok": False, "error": f"confirm must equal {required}"}), 400
-        if scan_errors:
-            return jsonify({
-                "ok": False,
-                "error": "B2 scan incomplete; nothing was deleted",
-                "result": preview,
-            }), 503
+        return jsonify({"ok":False,"error":"cross_target_retirement_fence_unverified",
+                        "deletion_authorized":False,"result":preview}),409
 
-        deleted = {PRIMARY: 0, SECONDARY: 0}
-        errors = []
-        protected = set(protected_shared_keys)
-        for backend in (PRIMARY, SECONDARY):
-            try:
-                keys = set(prefix_keys.get(backend) or [])
-                # Known legacy object keys may live outside the new customer prefix and
-                # may have been duplicated across B2s by old retry logic. Delete exact
-                # known keys from both backends, EXCEPT a global legacy key that another
-                # customer still actively references.
-                keys.update(metadata_keys)
-                for object_key in sorted(key for key in keys if key not in protected):
-                    deleted[backend] += _delete_exact_all_versions(backend, object_key)
-            except Exception as exc:
-                errors.append(f"{backend}: {type(exc).__name__}: {exc}")
-
-        if errors:
-            return jsonify({
-                "ok": False,
-                "error": "B2 purge incomplete; TiDB metadata was preserved",
-                "errors": errors,
-                "result": {**preview, "deleted_versions": deleted},
-            }), 500
-
-        conn = get_db_connection()
-        cur = get_cursor(conn)
-        try:
-            cur.execute("DELETE FROM cloud_assets WHERE customer_key=?", (customer_key,))
-            cur.execute(f"DELETE FROM {_INTENT_TABLE} WHERE customer_key=?", (customer_key,))
-            if bool(payload.get("reset_assignment", False)):
-                cur.execute(f"DELETE FROM {_TABLE} WHERE customer_key=?", (customer_key,))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-        if bool(payload.get("reset_assignment", False)):
-            clear_assignment_cache(customer_key)
-        refreshed = _refresh(customer_key)
-        return jsonify({"ok": True, "result": {
-            **preview,
-            "purged": True,
-            "deleted_versions": deleted,
-            "metadata_rows_deleted": len(rows),
-            "assignment_preserved": not bool(payload.get("reset_assignment", False)),
-            **refreshed,
-        }})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
