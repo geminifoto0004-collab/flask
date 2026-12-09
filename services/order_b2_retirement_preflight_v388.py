@@ -21,8 +21,7 @@ MAX_REFS=200
 
 def allowed_path(path):
     return (isinstance(path,str) and 0<len(path)<=768 and ".." not in path and
-            ("order-cloud/images/"==path[:19] or
-             path.startswith(("order-cloud/images/","order-cloud/thumbs/","customers/c_"))) and
+            path.startswith(("order-cloud/images/","order-cloud/thumbs/","customers/c_")) and
             re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|jpeg|png|webp)",path.rsplit("/",1)[-1]) is not None)
 
 def _same_bucket(cfg,other):
