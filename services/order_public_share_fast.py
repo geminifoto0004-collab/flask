@@ -414,6 +414,8 @@ def _thumb_redirect(asset):
             im.thumbnail((480, 480), Image.Resampling.LANCZOS)
             out = BytesIO(); im.save(out, format='JPEG', quality=85, subsampling=0, optimize=True, progressive=True)
             body = out.getvalue()
+        from services.order_b2_upload_lease_v388 import reserve_media_write
+        reserve_media_write(cfg,thumb_key)
         s3.put_object(Bucket=cfg['bucket_name'], Key=thumb_key, Body=body, ContentType='image/jpeg', CacheControl='private, max-age=2592000')
     url = s3.generate_presigned_url('get_object', Params={'Bucket': cfg['bucket_name'], 'Key': thumb_key}, ExpiresIn=3600)
     resp = redirect(url, code=302); resp.headers['Cache-Control'] = 'private, max-age=1800'; return resp
