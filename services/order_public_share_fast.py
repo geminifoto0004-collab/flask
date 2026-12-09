@@ -519,10 +519,9 @@ def _prune_customer_scope():
         existing = [str((get_row_dict(r, cur) or {}).get('order_number') or '') for r in cur.fetchall()]
         stale = [x for x in existing if x and x not in allowed]
         for number in stale:
-            cur.execute('DELETE FROM cloud_assets WHERE customer_key=? AND order_number=?', (customer, number))
-            cur.execute('DELETE FROM cloud_workflow_history WHERE order_number=?', (number,))
-            cur.execute('DELETE FROM cloud_workflows WHERE order_number=?', (number,))
-            cur.execute('DELETE FROM cloud_orders WHERE order_number=? AND customer_key=?', (number, customer))
+            cur.execute('UPDATE cloud_assets SET active=FALSE, updated_at=CURRENT_TIMESTAMP WHERE customer_key=? AND order_number=?', (customer, number))
+            # Preserve the order/workflow history as evidence for later dual-target retirement.
+            cur.execute('UPDATE cloud_orders SET active=FALSE WHERE order_number=? AND customer_key=?', (number, customer))
         conn.commit()
         with _cache_lock:
             _space_cache.pop(customer, None)
