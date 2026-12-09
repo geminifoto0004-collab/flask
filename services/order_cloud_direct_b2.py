@@ -87,16 +87,8 @@ def order_cloud_asset_presign():
             if not _is_not_found(exc):
                 raise
 
-        upload_url = s3.generate_presigned_url(
-            ClientMethod='put_object',
-            Params={
-                'Bucket': cfg['bucket_name'],
-                'Key': object_key,
-                'ContentType': content_type,
-            },
-            ExpiresIn=600,
-            HttpMethod='PUT',
-        )
+        from services.order_b2_upload_lease_v388 import sign_put
+        upload_url = sign_put(s3,cfg,object_key,content_type,600)
         return jsonify({
             'ok': True,
             'result': {

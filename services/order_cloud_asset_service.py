@@ -661,12 +661,8 @@ def direct_presign(order_number, workflow_key, sha256_hex, content_type, file_si
 
     backend, health = _select_backend(avoid_backend=avoid_backend)
     s3, cfg = _backend_client(backend)
-    upload_url = s3.generate_presigned_url(
-        "put_object",
-        Params={"Bucket": cfg["bucket_name"], "Key": object_key, "ContentType": content_type},
-        ExpiresIn=300,
-        HttpMethod="PUT",
-    )
+    from services.order_b2_upload_lease_v388 import sign_put
+    upload_url = sign_put(s3,cfg,object_key,content_type,300)
     return {
         "exists": False,
         "sha256": sha256_hex,

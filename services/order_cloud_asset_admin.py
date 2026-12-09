@@ -191,45 +191,8 @@ def order_cloud_admin_asset_delete():
     _source_site, auth_error = _order_cloud_auth_source()
     if auth_error:
         return auth_error
-    _ensure_order_cloud_tables()
-    payload = request.get_json(silent=True) or {}
-    asset_keys = [str(x or "").strip() for x in (payload.get("asset_keys") or []) if str(x or "").strip()]
-    if not asset_keys:
-        return jsonify({"ok": False, "error": "asset_keys is required"}), 400
-    if len(asset_keys) > 100:
-        return jsonify({"ok": False, "error": "maximum 100 assets per delete"}), 400
-    marks = ",".join("?" for _ in asset_keys)
-    conn = get_db_connection(); cur = get_cursor(conn)
-    deleted, failed, customer_keys = [], [], set()
-    try:
-        cur.execute(_asset_select_base() + f" WHERE a.asset_key IN ({marks})", tuple(asset_keys))
-        rows = [get_row_dict(r, cur) for r in cur.fetchall()]
-        by_key = {str((r or {}).get("asset_key") or ""): r for r in rows}
-        for asset_key in asset_keys:
-            row = by_key.get(asset_key)
-            if not row:
-                failed.append({"asset_key": asset_key, "error": "asset not found"}); continue
-            backend = _backend(row.get("storage_backend")) or PRIMARY
-            try:
-                cur.execute('SELECT COUNT(*) AS n FROM cloud_assets WHERE storage_backend=? AND sha256=? AND asset_key<>?', (backend, row.get('sha256'), asset_key))
-                references = get_row_dict(cur.fetchone(), cur) or {}
-                shared = int(references.get('n') or 0) > 0
-                if not shared:
-                    _delete_object(backend, row.get('object_key'))
-                thumb_key = row.get("thumb_object_key") or _thumb_key_from_sha(row.get("sha256"))
-                if thumb_key and not shared:
-                    _delete_object(backend, thumb_key)
-                cur.execute("DELETE FROM cloud_assets WHERE asset_key=?", (asset_key,))
-                customer_keys.add(str(row.get("customer_key") or "")); deleted.append(asset_key)
-            except Exception as exc:
-                failed.append({"asset_key": asset_key, "error": f"{type(exc).__name__}: {exc}"[:500]})
-        conn.commit()
-    except Exception:
-        conn.rollback(); raise
-    finally:
-        conn.close()
-    _invalidate_customer_snapshots(customer_keys)
-    return jsonify({"ok": True, "partial": bool(failed), "deleted": deleted, "failed": failed, "deleted_count": len(deleted)}), (200 if not failed else 207)
+    return jsonify({"ok": False, "error": "cross_target_retirement_fence_unverified",
+                    "deletion_authorized": False}), 409
 
 
 def _known_object_keys():
@@ -287,23 +250,8 @@ def order_cloud_admin_delete_orphans():
     _source_site, auth_error = _order_cloud_auth_source()
     if auth_error:
         return auth_error
-    payload = request.get_json(silent=True) or {}
-    items = [dict(x or {}) for x in (payload.get("items") or []) if isinstance(x, dict)]
-    if not items:
-        return jsonify({"ok": False, "error": "items is required"}), 400
-    if len(items) > 100:
-        return jsonify({"ok": False, "error": "maximum 100 objects per delete"}), 400
-    known = _known_object_keys(); deleted = []; failed = []
-    for item in items:
-        backend = _backend(item.get("storage_backend")); key = str(item.get("object_key") or "").strip()
-        try:
-            if not backend: raise ValueError("invalid storage_backend")
-            key = _safe_object_key(key)
-            if key in known: raise ValueError("object is registered in TiDB; delete it from the registered-assets list instead")
-            _delete_object(backend, key); deleted.append({"storage_backend": backend, "object_key": key})
-        except Exception as exc:
-            failed.append({"storage_backend": backend, "object_key": key, "error": f"{type(exc).__name__}: {exc}"[:500]})
-    return jsonify({"ok": True, "partial": bool(failed), "deleted": deleted, "failed": failed, "deleted_count": len(deleted)}), (200 if not failed else 207)
+    return jsonify({"ok": False, "error": "cross_target_retirement_fence_unverified",
+                    "deletion_authorized": False}), 409
 
 
 @b2_test_bp.route('/api/order-cloud/assets/retention-plan', methods=['GET'])

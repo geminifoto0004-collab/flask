@@ -72,16 +72,8 @@ def _client_for_backend(backend):
 
 def _presigned_put(backend, object_key, content_type, seconds=600):
     cfg = config_for_backend(backend, required=True)
-    return _client_for_backend(backend).generate_presigned_url(
-        ClientMethod='put_object',
-        Params={
-            'Bucket': cfg['bucket_name'],
-            'Key': object_key,
-            'ContentType': content_type,
-        },
-        ExpiresIn=int(seconds),
-        HttpMethod='PUT',
-    )
+    from services.order_b2_upload_lease_v388 import sign_put
+    return sign_put(_client_for_backend(backend),cfg,object_key,content_type,seconds)
 
 
 def _safe_component(value, fallback):

@@ -1,0 +1,19 @@
+name: ORDER V388 upload lease and retirement guard
+on:
+  pull_request:
+    paths:
+      - 'services/order_b2_*'
+      - 'services/order_cloud_*.py'
+      - 'tests/test_order_upload_retirement_v388.py'
+      - '.github/workflows/order-upload-retirement-v388.yml'
+  workflow_dispatch:
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m compileall -q services
+      - run: python -m unittest discover -s tests -p 'test_order_upload_retirement_v388.py' -v
