@@ -14,9 +14,11 @@ def load_pure_helpers():
         "_order_customer_visible",
         "_asset_customer_visible",
         "_load_share_context",
+        "_fetch_page",
     }
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     scope = {"_MAX_CUSTOMERS": 200, "get_row_dict": lambda raw, cursor: raw,
+             "check_column_exists": lambda cur, table, col: True,
              "RosterChanged": type("RosterChanged", (ValueError,), {})}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "order_cloud_index_v281.py", "exec"), scope)
     return scope
@@ -87,6 +89,22 @@ class OrderCloudIndexV281Tests(unittest.TestCase):
         self.assertEqual(hashes, {})
         self.assertEqual(flags, {})
         self.assertTrue(all("SELECT" in sql.upper() for sql, _ in cur.queries))
+
+    def test_payload_proof_is_opt_in_and_order_only(self):
+        class Cursor:
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+            def fetchall(self):
+                return []
+        cur = Cursor()
+        for entity, opt_in, expected in [
+            ("orders", False, False), ("orders", True, True),
+            ("assets", True, False)]:
+            HELPERS["_fetch_page"](cur, entity, ["A"], None, 20, payload_proof=opt_in)
+            self.assertEqual(" AS payload_fp " in cur.sql, expected)
+            self.assertTrue(cur.sql.startswith("SELECT"))
+            self.assertEqual(cur.params, ("A", 21))
 
     def test_parity_requires_customer_scope_and_target_in_api(self):
         src = Path("services/order_cloud_index_v281.py").read_text("utf-8")

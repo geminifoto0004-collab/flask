@@ -163,7 +163,7 @@ def _serialize_time(value):
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 
-def _fetch_page(cur, entity, customer_keys, cursor, limit):
+def _fetch_page(cur, entity, customer_keys, cursor, limit, *, payload_proof=False):
     key_placeholders = ",".join(["?"] * len(customer_keys))
     cursor_clause = ""
     params = list(customer_keys)
@@ -184,7 +184,8 @@ def _fetch_page(cur, entity, customer_keys, cursor, limit):
         sql = (
             "SELECT order_number,customer_key,order_status,active,"
             + fp_expr + " AS fp "
-            "FROM cloud_orders WHERE customer_key IN (" + key_placeholders + ")"
+            + (",SHA2(render_payload,256) AS payload_fp " if payload_proof else "")
+            + "FROM cloud_orders WHERE customer_key IN (" + key_placeholders + ")"
             + cursor_clause + " ORDER BY customer_key,order_number LIMIT ?"
         )
     else:
@@ -290,7 +291,11 @@ def order_cloud_sync_orders_index_v281():
             # passive TiDB may not have the newest WEB token. Missing tokens
             # must not hide order/asset index rows or abort content comparison.
             # Normal day-to-day B reads still fail closed on a changed roster.
-            page, next_cursor = _fetch_page(cur, entity, customer_keys, cursor, limit)
+            payload_proof = entity == "orders" and body.get("payload_proof") is True
+            if payload_proof:
+                page, next_cursor = _fetch_page(cur, entity, customer_keys, cursor, limit, payload_proof=True)
+            else:
+                page, next_cursor = _fetch_page(cur, entity, customer_keys, cursor, limit)
             if entity == "orders":
                 items = []
                 for row in page:
@@ -299,6 +304,7 @@ def order_cloud_sync_orders_index_v281():
                         "order_number": str(row.get("order_number") or ""),
                         "customer_key": str(row.get("customer_key") or ""),
                         "fp": str(row.get("fp") or "").lower(),
+                        **({"payload_fp": str(row.get("payload_fp") or "").lower()} if payload_proof else {}),
                         "status": str(row.get("order_status") or ""),
                         "active": bool(row.get("active")),
                         "customer_visible": _order_customer_visible(row, tokens, visibility_by_token),
