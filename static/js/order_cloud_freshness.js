@@ -44,6 +44,7 @@
         fmt.format(date) + " (Chile) · " + age(minutes, zh);
     }
     el.hidden = false;
+    el.style.display = "";
   }
   fetch(url, {credentials: "same-origin", cache: "no-store", headers: {"Accept": "application/json"}})
     .then(response => {
@@ -58,6 +59,7 @@
       // A failed lookup is NOT a failed ORDER sync.
       el.textContent = isChinese() ? "資料更新時間暫不可用" : "Hora de actualización no disponible";
       el.hidden = false;
+    el.style.display = "";
     });
 
   // Only the human-readable age changes; do not poll the database.
