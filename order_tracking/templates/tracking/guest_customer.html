@@ -25,6 +25,7 @@
     </script>
     <script defer src="{{ url_for('tracking_bp.static', filename='js/ui_i18n.js') }}?v={{ STATIC_VER }}"></script>
     <script defer src="{{ url_for('tracking_bp.static', filename='js/theme.js') }}?v={{ STATIC_VER }}"></script>
+    <script defer src="/static/js/order_cloud_freshness.js?v=20261216"></script>
     <script>
     // Cards can be visible before the detail-modal code at the end of this large page is parsed.
     // Intercept desktop clicks immediately and replay an early click once the modal is ready.
@@ -149,6 +150,7 @@ SOFTWARE.
             <div class="guest-title">
                 <h1 id="guestShareQrName">{{ customer_name }}</h1>
                 <p class="guest-subtitle"><span data-mobile-text="subtitle">Consulta temporal</span> · {% if is_permanent %}<span data-mobile-text="permanent">Acceso permanente</span> ∞{% else %}<span data-mobile-text="expires">Caduca en</span> <strong id="guestExpiry" data-expiry="{{ expires_at_epoch }}">--:--</strong>{% endif %}</p>
+                <div data-order-cloud-freshness="/share/{{ token }}/sync-age" hidden style="margin-top:3px;font-size:10px;line-height:1.4;opacity:.75"></div>
             </div>
         </div>
         <button type="button" class="guest-lang-toggle" data-lang-toggle data-lang-display="current" onclick="toggleTrackingLanguage()" aria-label="Cambiar idioma" title="Cambiar idioma">ES</button>

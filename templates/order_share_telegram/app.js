@@ -92,28 +92,43 @@
       toast("複製失敗，請長按客戶名稱複製網址");
     }
   }
+  let lastSyncMeta = null;
+  function ageText(epoch) {
+    const delta = Math.max(0, Math.floor((Date.now() - epoch * 1000) / 60000));
+    if (delta < 1) return "剛剛";
+    if (delta < 60) return delta + " 分鐘前";
+    if (delta < 1440) return Math.floor(delta / 60) + " 小時前";
+    return Math.floor(delta / 1440) + " 天前";
+  }
   function showSync(meta) {
     if (!dom.sync) return;
+    lastSyncMeta = meta || null;
     const target = meta && /^(TIDB1|TIDB2)$/.test(String(meta.target || ""))
       ? " · " + meta.target : "";
     const epoch = Number(meta && meta.updated_epoch);
     const kind = meta && meta.status === "orders_updated"
-      ? "訂單資料最近更新：" : "雲端快照更新：";
+      ? "訂單資料最近更新：" : meta && meta.status === "recorded"
+      ? "雲端快照紀錄：" : "資料更新時間：";
     let value = meta && meta.status === "unavailable"
-      ? "目前無法讀取更新時間" : "尚無可核對的更新時間";
+      ? "目前無法讀取" : "尚無可核對的更新紀錄";
     if (Number.isFinite(epoch) && epoch > 0) {
       const date = new Date(epoch * 1000);
       if (!Number.isNaN(date.getTime())) {
-        value = new Intl.DateTimeFormat("en-GB", {
+        const stamp = new Intl.DateTimeFormat("zh-TW", {
           timeZone: "America/Santiago",
-          day: "2-digit", month: "2-digit", year: "numeric",
+          year: "numeric", month: "2-digit", day: "2-digit",
           hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-        }).format(date).replace(",", "") + "（智利）";
+        }).format(date);
+        value = stamp + "（智利） · " + ageText(epoch);
       }
     }
     dom.syncText.textContent = kind + value + target;
     dom.sync.hidden = false;
   }
+  // Recalculate only the relative age. Do NOT refresh ORDER data or images.
+  if (dom.sync) window.setInterval(() => {
+    if (lastSyncMeta && !dom.sync.hidden) showSync(lastSyncMeta);
+  }, 60000);
   function render() {
     const query = normalize(dom.search.value);
     const found = items.map((item, index) =>
