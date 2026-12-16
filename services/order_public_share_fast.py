@@ -548,6 +548,25 @@ def _order_public_share_fast_interceptor():
     if len(parts) < 2: return None
     token = parts[1]
     try:
+        # Read-only freshness marker for an active customer link.
+        # This is intentionally separate from the HTML/photo path, so it never
+        # blocks the initial page paint or causes an ORDER image refresh.
+        if len(parts) == 3 and parts[2] == 'sync-age' and request.method == 'GET':
+            share, state = _resolve_share(token)
+            if state != 'active':
+                return jsonify(ok=False, error='link_unavailable'), 404
+            from services.order_share_cn_access import _read_snapshot_update
+            conn = get_db_connection()
+            try:
+                meta = _read_snapshot_update(conn)
+            finally:
+                conn.close()
+            response = jsonify(ok=True, sync={
+                'updated_epoch': meta.get('updated_epoch'),
+                'status': meta.get('status'),
+            })
+            response.headers['Cache-Control'] = 'private, max-age=60'
+            return response
         if len(parts) == 2 and request.method == 'GET':
             _ensure_order_cloud_tables()
             share, state = _resolve_share(token)
