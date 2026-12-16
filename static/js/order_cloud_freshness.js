@@ -40,7 +40,7 @@
         ? (zh ? "訂單資料更新" : "Datos de pedidos actualizados")
         : (zh ? "雲端快照紀錄" : "Instantánea en la nube");
       const minutes = Math.max(0, Math.floor((Date.now() - epoch * 1000) / 60000));
-      el.textContent = title + "：" .replace("：", zh ? "：" : ": ") +
+      el.textContent = title + (zh ? "：" : ": ") +
         fmt.format(date) + " (Chile) · " + age(minutes, zh);
     }
     el.hidden = false;
