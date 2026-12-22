@@ -13,7 +13,11 @@ from services import order_share_render_cache as _render
 # Install visibility first; this module intentionally becomes the final render owner.
 from services import order_share_image_source_patch as _source_visibility  # noqa: F401
 from services.order_cloud_multi_b2 import PRIMARY
-from services.order_share_thumb_metadata_patch import signed_thumb_get
+
+# Import this late to avoid the startup cycle when the metadata module is still initializing.
+def _signed_thumb_get_deferred(asset, seconds=600):
+    from services.order_share_thumb_metadata_patch import signed_thumb_get
+    return signed_thumb_get(asset, seconds=seconds)
 
 _PATCH_VERSION = "thumb-render-v4-preview-cache-20261004"
 
@@ -80,7 +84,7 @@ def _cached_signed_thumb_get(asset):
         if item:
             _direct._URL_CACHE.pop(key, None)
     started = time.perf_counter()
-    url, backend = signed_thumb_get(asset, seconds=600)
+    url, backend = _signed_thumb_get_deferred(asset, seconds=600)
     sign_ms = (time.perf_counter() - started) * 1000.0
     customer_key = str((asset or {}).get("customer_key") or "").strip()
     with _direct._LOCK:
