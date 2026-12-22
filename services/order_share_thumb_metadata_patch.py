@@ -363,8 +363,14 @@ def _is_thumb_request():
 def _signed_get_router(asset, seconds=600):
     if not _is_thumb_request():
         return _ORIGINAL_SIGNED_GET(asset, seconds=seconds)
-    backend = str((asset or {}).get("storage_backend") or PRIMARY).strip().lower() or PRIMARY
     if not str((asset or {}).get("thumb_object_key") or "").strip():
+        # A pre-thumbnail image may still have a valid original in B2. The
+        # media interceptor has already authorized the token and asset.
+        # Reuse the existing full-image signing path; never create B2 objects
+        # or treat missing metadata as missing image bytes.
+        if str((asset or {}).get("object_key") or "").strip():
+            return _ORIGINAL_SIGNED_GET(asset, seconds=seconds)
+        backend = str((asset or {}).get("storage_backend") or PRIMARY).strip().lower() or PRIMARY
         return request.host_url.rstrip("/") + "/order-share-thumb-placeholder.svg", backend
     return signed_thumb_get(asset, seconds=seconds)
 
@@ -383,8 +389,11 @@ def _thumb_placeholder():
 
 def _legacy_thumb_redirect(asset):
     if not str((asset or {}).get("thumb_object_key") or "").strip():
-        return redirect("/order-share-thumb-placeholder.svg", code=302)
-    url, backend = signed_thumb_get(asset, seconds=600)
+        if not str((asset or {}).get("object_key") or "").strip():
+            return redirect("/order-share-thumb-placeholder.svg", code=302)
+        url, backend = _ORIGINAL_SIGNED_GET(asset, seconds=600)
+    else:
+        url, backend = signed_thumb_get(asset, seconds=600)
     resp = redirect(url, code=302); resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Order-Storage-Backend"] = backend
     return resp
