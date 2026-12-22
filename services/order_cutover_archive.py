@@ -242,10 +242,10 @@ def _restore_one(conn, item):
            (token_hash, customer_key, mode, status, source_site, history_scope,
             status_filter_mode, include_cancelled, expires_at, show_pdf_pages,
             allow_report_pdf_download, show_images, show_workflow_images)
-            VALUES (?,?,'LIVE','active',?,?,?,FALSE,?,?,?,?,?)""",
+            VALUES (?,?,'LIVE','active',?,?,?,?,?,?,?,?,?)""",
             (sid, item["customer_key"], item.get("source_site") or "ORDER",
              item.get("history_scope") or "current", item.get("status_filter_mode") or "simple",
-             date, bool(item.get("show_pdf_pages")), bool(item.get("allow_report_pdf_download")),
+             bool(item.get("include_cancelled", False)), date, bool(item.get("show_pdf_pages")), bool(item.get("allow_report_pdf_download")),
              bool(item.get("show_images")), bool(item.get("show_workflow_images"))))
         for number, flags in (item.get("order_visibility") or {}).items():
             if not str(number).strip() or not isinstance(flags, dict):
