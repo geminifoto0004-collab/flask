@@ -61,7 +61,7 @@ app.register_blueprint(api_auth_bp)
 app.register_blueprint(monitor_bp)
 app.register_blueprint(container_excel_bp)
 app.register_blueprint(container_bp)
-app.register_blueprint(b2_test_bp)
+# Register V404 restricted cutover routes on the existing ORDER cloud blueprint.\n# Mutation endpoints are disabled unless ORDER_CUTOVER_RECOVERY_ENABLED=1.\nfrom services import order_cutover_archive as _order_cutover_archive\napp.register_blueprint(b2_test_bp)
 
 
 @app.route('/api/order-cloud/sync/recovery/export', methods=['POST'])
