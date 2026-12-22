@@ -121,7 +121,7 @@ def _list_ids():
 def _row(conn, sid):
     cur = get_cursor(conn)
     cur.execute("""SELECT token_hash, customer_key, mode, status, source_site,
-                  history_scope, status_filter_mode, expires_at, show_pdf_pages,
+                  history_scope, status_filter_mode, include_cancelled, expires_at, show_pdf_pages,
                   allow_report_pdf_download, show_images, show_workflow_images
                   FROM cloud_share_tokens WHERE token_hash=?""", (sid,))
     raw = cur.fetchone()
@@ -188,6 +188,7 @@ def _capture(token):
                 "status": str(row.get("status") or "revoked").lower(),
                 "history_scope": str(row.get("history_scope") or "current"),
                 "status_filter_mode": str(row.get("status_filter_mode") or "simple"),
+                "include_cancelled": bool(row.get("include_cancelled", False)),
                 "expires_at_epoch": _expiry(row.get("expires_at")),
                 "show_pdf_pages": bool(row.get("show_pdf_pages", True)),
                 "allow_report_pdf_download": bool(row.get("allow_report_pdf_download", False)),
@@ -219,6 +220,17 @@ def _restore_one(conn, item):
             return "conflict"
         if _policy(conn, sid) != (item.get("order_visibility") or {}):
             return "conflict"
+        if _expiry(row.get("expires_at")) != expires:
+            return "conflict"
+        for key in ("history_scope", "status_filter_mode", "show_images",
+                    "show_workflow_images", "show_pdf_pages", "allow_report_pdf_download",
+                    "include_cancelled"):
+            actual = row.get(key)
+            wanted = item.get(key)
+            if isinstance(actual, (int, bool)):
+                actual = bool(actual)
+            if actual != wanted:
+                return "conflict"
         return "existing"
     cur = get_cursor(conn)
     cur.execute("SELECT customer_key FROM cloud_customers WHERE customer_key=?", (item["customer_key"],))
