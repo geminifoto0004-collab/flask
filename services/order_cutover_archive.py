@@ -359,3 +359,40 @@ def cutover_restore_shares():
         return jsonify({"ok": False, "error": str(exc)}), 409
     except Exception as exc:
         return jsonify({"ok": False, "error": type(exc).__name__}), 503
+
+
+@b2_test_bp.after_app_request
+def cutover_capture_mutations(response):
+    """Best effort encrypted B2 tombstones/policy backups after authorized share edits.
+
+    Disabled without explicit rollout flag; does not change the response or
+    grant permissions. A later cutover preflight must check archive coverage.
+    """
+    if not _enabled() or request.method != "POST" or response.status_code >= 300:
+        return response
+    path = request.path
+    if path not in {
+        "/api/order-cloud/share/create",
+        "/api/order-cloud/share/update",
+        "/api/order-cloud/share/revoke",
+        "/api/order-cloud/share/update-by-hash",
+        "/api/order-cloud/share/revoke-by-hash",
+    }:
+        return response
+    try:
+        data = request.get_json(silent=True) or {}
+        token = str(data.get("token") or "")
+        if path.endswith("/create"):
+            result = (response.get_json(silent=True) or {}).get("result") or {}
+            url = str(result.get("share_url") or "")
+            token = url.rsplit("/", 1)[-1] if "/share/" in url else ""
+        elif path.endswith("-by-hash") and not token:
+            sid = str(data.get("token_hash") or data.get("share_id") or "").lower()
+            archived = _read(sid) if HASH.fullmatch(sid) else None
+            token = str((archived or {}).get("token") or "")
+        if token:
+            _capture(token)
+    except Exception as exc:
+        # Do not write raw tokens, user identities, or bearer credentials to logs.
+        print("[WARN] ORDER cutover archive update pending: " + type(exc).__name__, flush=True)
+    return response
