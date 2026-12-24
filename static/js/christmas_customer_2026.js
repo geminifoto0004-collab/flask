@@ -3,7 +3,15 @@
 const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/Santiago",month:"numeric",day:"numeric"}).formatToParts(new Date());
 const month=Number(parts.find(x=>x.type==="month")?.value),day=Number(parts.find(x=>x.type==="day")?.value);
 if(month!==12||day<24||day>26)return;
-const customer=(document.querySelector(".profile-head .guest-qr-trigger")?.textContent||document.querySelector(".detail-profile .guest-qr-trigger")?.textContent||"").trim();
+const customer=(
+  document.querySelector(".profile-head .guest-qr-trigger")?.textContent ||
+  document.querySelector(".profile-copy strong")?.textContent ||
+  document.querySelector(".profile-head strong")?.textContent ||
+  document.querySelector("[data-customer-name]")?.getAttribute("data-customer-name") ||
+  document.querySelector("header strong")?.textContent ||
+  document.querySelector("header h1")?.textContent ||
+  ""
+).trim();
 const themes=[
 {a:"#690c22",b:"#190d16",c:"#efb957",decor:"🎄",trim:"✦ ✧ ✦"},
 {a:"#124b37",b:"#071b19",c:"#f2d48c",decor:"🎄",trim:"❄ ✧ ❄"},
@@ -13,16 +21,16 @@ const css=document.createElement("style");
 css.textContent=`
 #xw-xmas{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;background:radial-gradient(circle at 50% 35%,#315444,#091513 75%);font-family:Georgia,serif;overflow:auto;padding:14px}
 #xw-xmas *{box-sizing:border-box}
-#xw-xmas .xw-card{position:relative;isolation:isolate;width:min(94vw,980px);min-height:min(76vh,580px);border:8px solid ${t.c};border-radius:18px;box-shadow:0 24px 75px #000b,inset 0 0 0 2px #fff5;background:radial-gradient(ellipse at center,${t.a} 0%,${t.b} 95%);color:#fff6dd;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:45px 8%;opacity:0;transform:translateY(40px) scale(.75);transition:opacity .9s,transform .9s;overflow:hidden}
+#xw-xmas .xw-card{position:relative;isolation:isolate;width:min(94vw,980px);min-height:min(76vh,580px);border:3px solid ${t.c};border-radius:8px;box-shadow:0 24px 75px #000b,inset 0 0 0 7px #110e17,inset 0 0 0 9px ${t.c}77;background:radial-gradient(ellipse at 50% 40%,${t.a} 0%,${t.b} 95%);color:#fff6dd;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:45px 8%;opacity:0;transform:translateY(40px) scale(.75);transition:opacity .9s,transform .9s;overflow:hidden}
 #xw-xmas .xw-card.visible{opacity:1;transform:none}
-#xw-xmas .xw-card:before{content:"${t.trim}";position:absolute;top:18px;left:0;right:0;color:${t.c};letter-spacing:14px;font-size:22px}
-#xw-xmas .xw-card:after{content:"${t.trim}";position:absolute;bottom:17px;left:0;right:0;color:${t.c};letter-spacing:14px;font-size:22px}
-#xw-xmas .xw-decor{position:absolute;font-size:clamp(100px,21vw,250px);opacity:.13;right:-1%;bottom:-8%;pointer-events:none}
+#xw-xmas .xw-card:before{content:"❧  ✦  ❧";position:absolute;top:18px;left:0;right:0;color:${t.c};letter-spacing:7px;font-size:27px}
+#xw-xmas .xw-card:after{content:"❧  ✦  ❧";position:absolute;bottom:17px;left:0;right:0;color:${t.c};letter-spacing:14px;font-size:22px}
+#xw-xmas .xw-decor{position:absolute;font-size:clamp(190px,30vw,340px);opacity:.08;right:-3%;bottom:-18%;pointer-events:none}
 #xw-xmas h1{font:italic 500 clamp(34px,6vw,72px) Georgia,serif;color:${t.c};margin:0 0 14px;text-shadow:0 3px 12px #000b}
-#xw-xmas .xw-person{font:italic clamp(18px,2.5vw,30px) Georgia,serif;margin:0 0 20px}
+#xw-xmas .xw-person{font:italic 500 clamp(23px,3.1vw,38px) Georgia,serif;color:${t.c};margin:0 0 23px}
 #xw-xmas .xw-rule{height:1px;width:180px;background:linear-gradient(90deg,transparent,${t.c},transparent);margin:0 0 20px}
-#xw-xmas .xw-wish{font:italic clamp(14px,1.7vw,21px)/1.55 Georgia,serif;max-width:670px;margin:0}
-#xw-xmas .xw-sign{font-size:clamp(13px,1.6vw,19px);letter-spacing:.035em;margin:22px 0 0;color:${t.c};font-weight:bold}
+#xw-xmas .xw-wish{font:italic clamp(14px,1.7vw,21px)/1.55 Georgia,serif;max-width:670px;margin:0;text-shadow:0 2px 6px #0007}
+#xw-xmas .xw-sign{font-size:clamp(13px,1.6vw,19px);letter-spacing:.08em;margin:27px 0 0;color:${t.c};font-weight:bold}
 #xw-xmas .xw-gift{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .7s,visibility .7s}
 #xw-xmas .xw-gift.gone{opacity:0;visibility:hidden;pointer-events:none}
 #xw-xmas .xw-present{position:relative;width:220px;height:240px;animation:xw-enter .8s both,xw-wiggle .6s 1.2s 2;filter:drop-shadow(0 24px 18px #0008)}
@@ -46,8 +54,10 @@ css.textContent=`
 document.head.append(css);
 const layer=document.createElement("div");layer.id="xw-xmas";layer.setAttribute("role","dialog");layer.setAttribute("aria-modal","true");layer.setAttribute("aria-label","Saludo navideño");
 layer.innerHTML='<button class="xw-close" aria-label="Cerrar">×</button><div class="xw-gift"><div class="xw-present"><div class="xw-box"></div><div class="xw-lid"></div><div class="xw-bow">🎀</div></div><div class="xw-hint">Un regalo especial para usted...</div></div><div class="xw-card"><div class="xw-decor"></div><h1>¡Feliz Navidad!</h1><p class="xw-person"></p><div class="xw-rule"></div><p class="xw-wish">Que esta Navidad llene su hogar de alegría y que el 2027 llegue con salud, prosperidad y nuevos éxitos.<br><em>Gracias por su confianza.</em></p><p class="xw-sign">Con cariño, EMPRESA XINGWANG TEXTIL</p></div>';
-layer.querySelector(".xw-decor").textContent=t.decor;
-layer.querySelector(".xw-person").textContent=customer?"Estimado "+customer:"";
+layer.querySelector(".xw-decor").textContent="✧";
+const person=layer.querySelector(".xw-person");
+person.textContent=customer?("Estimado "+customer):"Estimado cliente";
+person.style.display="block";
 document.body.append(layer);
 const close=()=>{layer.remove();css.remove();document.removeEventListener("keydown",onKey)};
 const onKey=e=>{if(e.key==="Escape")close()};
