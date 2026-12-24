@@ -3,6 +3,13 @@
 const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/Santiago",month:"numeric",day:"numeric"}).formatToParts(new Date());
 const month=Number(parts.find(x=>x.type==="month")?.value),day=Number(parts.find(x=>x.type==="day")?.value);
 if(month!==12||day<24||day>26)return;
+const cooldownKey="xingwang-christmas-greeting-last-shown-2026";
+const cooldownMs=60*60*1000;
+try {
+  const lastShown=Number(localStorage.getItem(cooldownKey)||0);
+  if(lastShown>0 && Date.now()-lastShown>=0 && Date.now()-lastShown<cooldownMs)return;
+} catch (_) { /* Storage may be disabled; keep greeting functional. */ }
+
 const customer=(
   document.querySelector(".profile-head .guest-qr-trigger")?.textContent ||
   document.querySelector(".profile-copy strong")?.textContent ||
@@ -59,6 +66,8 @@ const person=layer.querySelector(".xw-person");
 person.textContent=customer?("Estimado "+customer):"Estimado cliente";
 person.style.display="block";
 document.body.append(layer);
+try { localStorage.setItem(cooldownKey,String(Date.now())); } catch (_) {}
+
 const close=()=>{layer.remove();css.remove();document.removeEventListener("keydown",onKey)};
 const onKey=e=>{if(e.key==="Escape")close()};
 document.addEventListener("keydown",onKey);
