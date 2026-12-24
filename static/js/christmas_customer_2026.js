@@ -3,7 +3,8 @@
 const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/Santiago",month:"numeric",day:"numeric"}).formatToParts(new Date());
 const month=Number(parts.find(x=>x.type==="month")?.value),day=Number(parts.find(x=>x.type==="day")?.value);
 if(month!==12||day<24||day>26)return;
-const cooldownKey="xingwang-christmas-greeting-last-shown-2026";
+// Keep the one-hour limit independent for each customer share URL.
+const cooldownKey="xingwang-christmas-greeting-last-shown-2026:"+location.pathname;
 const cooldownMs=60*60*1000;
 try {
   const lastShown=Number(localStorage.getItem(cooldownKey)||0);
