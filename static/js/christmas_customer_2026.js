@@ -74,7 +74,7 @@ css.textContent=`
 `;
 document.head.append(css);
 const layer=document.createElement("div");layer.id="xw-xmas";layer.setAttribute("role","dialog");layer.setAttribute("aria-modal","true");layer.setAttribute("aria-label","Saludo navideño");
-layer.innerHTML='<button class="xw-close" aria-label="Cerrar">×</button><div class="xw-gift"><div class="xw-present"><div class="xw-box"></div><div class="xw-lid"></div><div class="xw-bow">🎀</div></div><div class="xw-hint">Un regalo especial para usted...</div></div><div class="xw-card"><div class="xw-decor"></div><h1>¡Feliz Navidad!</h1><p class="xw-person"></p><div class="xw-rule"></div><p class="xw-wish">Que esta Navidad llene su hogar de alegría y que el 2027 llegue con salud, prosperidad y nuevos éxitos.<br><em>Gracias por su confianza.</em></p><p class="xw-sign">Con cariño, EMPRESA XINGWANG TEXTIL</p></div>';
+layer.innerHTML='<button class="xw-close" aria-label="Cerrar">×</button><div class="xw-gift"><div class="xw-present"><div class="xw-box"></div><div class="xw-lid"></div><div class="xw-bow">🎀</div></div></div><div class="xw-card"><div class="xw-decor"></div><h1>¡Feliz Navidad!</h1><p class="xw-person"></p><div class="xw-rule"></div><p class="xw-wish">Que esta Navidad llene su hogar de alegría y que el 2027 llegue con salud, prosperidad y nuevos éxitos.<br><em>Gracias por su confianza.</em></p><p class="xw-sign">Con cariño, EMPRESA XINGWANG TEXTIL</p></div>';
 layer.querySelector(".xw-decor").textContent="✧";
 const person=layer.querySelector(".xw-person");
 person.textContent=customer?("Estimado "+customer):"Estimado cliente";
@@ -90,7 +90,7 @@ const gift=layer.querySelector(".xw-gift"),card=layer.querySelector(".xw-card");
 setTimeout(()=>gift.classList.add("open"),2200);
 setTimeout(()=>card.classList.add("visible"),3050);
 setTimeout(()=>gift.classList.add("gone"),3400);
-// Keep the greeting visible for three seconds, then return to orders.
-setTimeout(close,6050);
+// Keep the greeting visible for ten seconds, then return to orders.
+setTimeout(close,13050);
 for(let i=0;i<46;i++){const f=document.createElement("i");f.className="xw-flake";const size=1+Math.random()*4;f.style.cssText="left:"+Math.random()*100+"%;width:"+size+"px;height:"+size+"px;animation-duration:"+(6+Math.random()*10)+"s;animation-delay:-"+Math.random()*16+"s";layer.append(f)}
 })();
