@@ -67,8 +67,19 @@ def _finish_order_request_timing(response):
             # Operate on bytes: response.get_data(as_text=True) may raise
             # UnicodeDecodeError for pre-rendered customer HTML.
             html = response.get_data()
+            # Cached share pages can be gzip-encoded already. Appending raw
+            # HTML to compressed bytes is silently ignored by the browser.
+            import gzip
+            encoding = (response.headers.get('Content-Encoding') or '').lower().strip()
+            if encoding == 'gzip' or html.startswith(b'\\x1f\\x8b'):
+                html = gzip.decompress(html)
+                response.headers.pop('Content-Encoding', None)
+                response.headers.pop('ETag', None)
+                response.headers.pop('Content-MD5', None)
+            elif encoding:
+                raise ValueError('Unsupported response encoding: ' + encoding)
             inline = (
-                '<script data-xmas-version="2026-inline-5">\n'
+                '<script data-xmas-version="2026-inline-6">\n'
                 + script_text + '\n</script>'
             ).encode('utf-8')
             marker = b'</body>'
@@ -78,7 +89,7 @@ def _finish_order_request_timing(response):
                 html += inline
             response.set_data(html)
             response.headers['Cache-Control'] = 'private, no-store, max-age=0'
-            response.headers['X-Xmas-Injected'] = '2026-inline-5'
+            response.headers['X-Xmas-Injected'] = '2026-inline-6'
         except Exception as exc:
             app.logger.warning('Christmas greeting injection skipped: %s', exc)
             response.headers['X-Xmas-Error'] = type(exc).__name__
