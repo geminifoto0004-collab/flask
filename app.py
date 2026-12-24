@@ -53,24 +53,34 @@ def _finish_order_request_timing(response):
     if request.headers.get('X-Order-Audit-Version') == '1':
         from services.order_share_html_evidence import apply_html_audit_evidence
         return apply_html_audit_evidence(request, response)
-    # Seasonal greeting is injected at the final HTML response boundary so every
-    # customer-share rendering/cache path receives the same front-end behavior.
+    # Inject the actual script inline at the final response boundary.
+    # This avoids static URL, template inheritance, and pre-render cache mismatches.
     if (request.method == 'GET' and request.path.startswith('/share/')
             and request.path.count('/') == 2
             and response.status_code == 200
             and response.mimetype == 'text/html'):
         try:
+            import os
+            script_path = os.path.join(app.static_folder, 'js', 'christmas_customer_2026.js')
+            with open(script_path, 'r', encoding='utf-8') as script_file:
+                script_text = script_file.read()
             html = response.get_data(as_text=True)
-            script = '<script defer src="/static/js/christmas_customer_2026.js"></script>'
-            if 'christmas_customer_2026.js' not in html:
-                if '</body>' in html:
-                    html = html.replace('</body>', script + '\\n</body>', 1)
-                else:
-                    html += script
-                response.set_data(html)
-                response.headers['Cache-Control'] = 'private, no-store, max-age=0'
+            # Remove prior external references so the animation runs exactly once.
+            import re
+            html = re.sub(
+                r'<script\\s+defer\\s+src=["\\\'](?:/static/js/|[^"\\\']*/static/js/)christmas_customer_2026\\.js["\\\']\\s*></script>',
+                '', html, flags=re.I)
+            inline = '<script data-xmas-version="2026-inline-2">\\n' + script_text + '\\n</script>'
+            if '</body>' in html:
+                html = html.replace('</body>', inline + '\\n</body>', 1)
+            else:
+                html += inline
+            response.set_data(html)
+            response.headers['Cache-Control'] = 'private, no-store, max-age=0'
+            response.headers['X-Xmas-Injected'] = '2026-inline-2'
         except Exception as exc:
             app.logger.warning('Christmas greeting injection skipped: %s', exc)
+            response.headers['X-Xmas-Error'] = type(exc).__name__
     return response
 
 # 註冊 Blueprint
