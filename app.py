@@ -53,6 +53,24 @@ def _finish_order_request_timing(response):
     if request.headers.get('X-Order-Audit-Version') == '1':
         from services.order_share_html_evidence import apply_html_audit_evidence
         return apply_html_audit_evidence(request, response)
+    # Seasonal greeting is injected at the final HTML response boundary so every
+    # customer-share rendering/cache path receives the same front-end behavior.
+    if (request.method == 'GET' and request.path.startswith('/share/')
+            and request.path.count('/') == 2
+            and response.status_code == 200
+            and response.mimetype == 'text/html'):
+        try:
+            html = response.get_data(as_text=True)
+            script = '<script defer src="/static/js/christmas_customer_2026.js"></script>'
+            if 'christmas_customer_2026.js' not in html:
+                if '</body>' in html:
+                    html = html.replace('</body>', script + '\\n</body>', 1)
+                else:
+                    html += script
+                response.set_data(html)
+                response.headers['Cache-Control'] = 'private, no-store, max-age=0'
+        except Exception as exc:
+            app.logger.warning('Christmas greeting injection skipped: %s', exc)
     return response
 
 # 註冊 Blueprint
