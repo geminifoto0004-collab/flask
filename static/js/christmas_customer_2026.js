@@ -57,6 +57,19 @@ css.textContent=`
 @keyframes xw-enter{from{transform:translateY(140px) scale(.4);opacity:0}to{transform:none;opacity:1}}
 @keyframes xw-wiggle{30%{transform:rotate(-4deg)}70%{transform:rotate(4deg)}}
 @media(max-width:600px){#xw-xmas .xw-card{min-height:78vh;padding:55px 7%}#xw-xmas .xw-wish{font-size:15px}}
+/* Refined luxury holiday stationery: restrained metallic frame and ornaments */
+#xw-xmas{background:radial-gradient(ellipse at 50% 35%,#1c4035 0%,#071714 72%,#030b0a 100%)}
+#xw-xmas .xw-card{width:min(91vw,890px);min-height:min(72vh,540px);border:1px solid ${t.c};border-radius:3px;box-shadow:0 0 0 7px ${t.b},0 0 0 8px ${t.c}99,0 35px 90px #000b,inset 0 0 90px #0005;background:radial-gradient(ellipse at 50% 35%,${t.a} 0%,${t.b} 88%);padding:65px 11% 60px}
+#xw-xmas .xw-card:before{content:"✦   ✧   ✦";font-size:19px;letter-spacing:8px;top:24px;opacity:.9}
+#xw-xmas .xw-card:after{content:"✦   ✧   ✦";font-size:19px;letter-spacing:8px;bottom:22px;opacity:.9}
+#xw-xmas .xw-decor{font-size:180px;opacity:.035;right:1%;bottom:-3%}
+#xw-xmas h1{font-size:clamp(40px,5.2vw,65px);font-weight:400;letter-spacing:-.025em;margin-bottom:17px;text-shadow:0 5px 20px #0007}
+#xw-xmas .xw-person{font-size:clamp(20px,2.5vw,29px);font-weight:400;letter-spacing:.025em;color:#fff1d7;margin-bottom:24px}
+#xw-xmas .xw-rule{width:min(55%,260px);height:1px;background:linear-gradient(90deg,transparent,${t.c}bb,transparent);margin-bottom:24px}
+#xw-xmas .xw-wish{font-size:clamp(16px,1.65vw,20px);line-height:1.8;max-width:630px;font-weight:400}
+#xw-xmas .xw-sign{font-size:clamp(12px,1.4vw,16px);letter-spacing:.075em;margin-top:29px}
+#xw-xmas .xw-close{top:17px;right:18px;width:40px;height:40px}
+@media(max-width:600px){#xw-xmas .xw-card{padding:65px 8% 55px;min-height:65vh}#xw-xmas .xw-wish{font-size:15px;line-height:1.65}}
 @media(prefers-reduced-motion:reduce){#xw-xmas *{animation:none!important;transition:none!important}}
 `;
 document.head.append(css);
@@ -77,5 +90,7 @@ const gift=layer.querySelector(".xw-gift"),card=layer.querySelector(".xw-card");
 setTimeout(()=>gift.classList.add("open"),2200);
 setTimeout(()=>card.classList.add("visible"),3050);
 setTimeout(()=>gift.classList.add("gone"),3400);
+// Keep the greeting visible for three seconds, then return to orders.
+setTimeout(close,6050);
 for(let i=0;i<46;i++){const f=document.createElement("i");f.className="xw-flake";const size=1+Math.random()*4;f.style.cssText="left:"+Math.random()*100+"%;width:"+size+"px;height:"+size+"px;animation-duration:"+(6+Math.random()*10)+"s;animation-delay:-"+Math.random()*16+"s";layer.append(f)}
 })();
