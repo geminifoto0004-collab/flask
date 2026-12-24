@@ -68,17 +68,17 @@ def _finish_order_request_timing(response):
             # UnicodeDecodeError for pre-rendered customer HTML.
             html = response.get_data()
             inline = (
-                '<script data-xmas-version="2026-inline-4">\\n'
-                + script_text + '\\n</script>'
+                '<script data-xmas-version="2026-inline-5">\n'
+                + script_text + '\n</script>'
             ).encode('utf-8')
             marker = b'</body>'
             if marker in html:
-                html = html.replace(marker, inline + b'\\n' + marker, 1)
+                html = html.replace(marker, inline + b'\n' + marker, 1)
             else:
                 html += inline
             response.set_data(html)
             response.headers['Cache-Control'] = 'private, no-store, max-age=0'
-            response.headers['X-Xmas-Injected'] = '2026-inline-4'
+            response.headers['X-Xmas-Injected'] = '2026-inline-5'
         except Exception as exc:
             app.logger.warning('Christmas greeting injection skipped: %s', exc)
             response.headers['X-Xmas-Error'] = type(exc).__name__
