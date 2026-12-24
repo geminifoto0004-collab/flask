@@ -4,9 +4,6 @@ const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/Santiago",month:"
 const month=Number(parts.find(x=>x.type==="month")?.value),day=Number(parts.find(x=>x.type==="day")?.value);
 if(month!==12||day<24||day>26)return;
 const customer=(document.querySelector(".profile-head .guest-qr-trigger")?.textContent||document.querySelector(".detail-profile .guest-qr-trigger")?.textContent||"").trim();
-const key="xingwang-christmas-2026-"+location.pathname;
-if(sessionStorage.getItem(key)==="shown")return;
-sessionStorage.setItem(key,"shown");
 const themes=[
 {a:"#690c22",b:"#190d16",c:"#efb957",decor:"🎄",trim:"✦ ✧ ✦"},
 {a:"#124b37",b:"#071b19",c:"#f2d48c",decor:"🎄",trim:"❄ ✧ ❄"},
